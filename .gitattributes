@@ -1,0 +1,5 @@
+# Simpan semua teks dengan akhir baris LF (Makefile akan error jika CRLF di Linux)
+* text=auto eol=lf
+*.img binary
+*.png binary
+*.pdf binary

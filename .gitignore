@@ -1,0 +1,29 @@
+# ---- Hasil build (bisa dibuat ulang dengan `make`) ----
+build/
+*.o
+*.elf
+*.bin
+*.img
+*.log
+
+# ---- Pengaturan editor / IDE ----
+.vscode/
+.idea/
+*.code-workspace
+*.swp
+*~
+
+# ---- Environment lokal ----
+.env
+.env.*
+venv/
+.venv/
+env/
+node_modules/
+__pycache__/
+*.pyc
+
+# ---- Berkas sistem operasi ----
+.DS_Store
+Thumbs.db
+desktop.ini
