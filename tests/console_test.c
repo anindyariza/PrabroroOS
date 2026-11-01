@@ -52,7 +52,7 @@ int main(void) {
     for (int i = 0; i < 1000; i++) console_puts("isi\n");   /* riwayat penuh (>400) tidak rusak */
     console_scroll(100000);
     char t[81]; row(0, t);
-    CHECK(strcmp(t, "isi") == 0);                       /* riwayat lama sudah tertimpa ring buffer */
+    CHECK(strcmp(t, "isi") == 0);
     console_scroll(-100000);
     printf("%s\n", fails ? "GAGAL" : "scrollback: SEMUA LULUS");
     return fails != 0;
