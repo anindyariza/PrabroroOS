@@ -1,13 +1,16 @@
+// vfs.h - sistem berkas virtual (VFS) di atas penyimpanan RAMFS
 #ifndef VFS_H
 #define VFS_H
 #include <stdint.h>
 #include <stddef.h>
 
+// Batas nama berkas dan bit izin (r=4, w=2, x=1)
 #define VFS_NAME_MAX 24
 #define PERM_R 4
 #define PERM_W 2
 #define PERM_X 1
 
+// Kode hasil, negatif berarti gagal
 #define VFS_OK       0
 #define VFS_ENOENT  -1
 #define VFS_EEXIST  -2
@@ -16,6 +19,7 @@
 #define VFS_EINVAL  -5
 #define VFS_EFBIG   -6
 
+// Info satu berkas
 typedef struct {
     char     name[VFS_NAME_MAX];
     int      uid;
@@ -25,6 +29,7 @@ typedef struct {
     uint32_t mtime;
 } vfs_stat_t;
 
+// Daftar fungsi yang harus disediakan penyimpanan
 typedef struct {
     void (*init)(void);
     int  (*lookup)(const char *name, vfs_stat_t *st);
@@ -39,6 +44,7 @@ typedef struct {
 
 extern const vfs_ops_t ramfs_ops;
 
+// Fungsi VFS: cek izin lalu teruskan ke penyimpanan
 void vfs_init(void);
 int  vfs_create(const char *name, int uid);
 int  vfs_write(const char *name, const void *data, uint32_t len, int append, int uid);

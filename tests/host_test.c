@@ -1,3 +1,4 @@
+// host_test.c - uji unit di komputer biasa: printf, heap, VFS, hak akses, dan pengguna
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,12 +8,15 @@
 #include "auth.h"
 #include "lib.h"
 
+// Penghitung hasil uji
 static int fails, total;
 #define CHECK(c) do { total++; if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
+// Pengganti fungsi kernel supaya kode bisa diuji di luar OS
 uint32_t get_ticks(void) { return 42; }
 void console_putc(char c) { putchar(c); }
 
+// Uji format printf
 static void test_printf(void) {
     char b[64];
     ksnprintf(b, sizeof b, "%d|%5d|%-5d|%05d|%u", -42, 42, 42, 42, 4000000000u);
@@ -27,6 +31,7 @@ static void test_printf(void) {
     CHECK(n == 8 && strcmp(b, "abcd") == 0);
 }
 
+// Uji alokator: alokasi, free, gabung blok, Out of Memory, uji acak
 static void test_heap(void) {
     size_t sz = 1 << 20;
     void *mem = aligned_alloc(16, sz);
@@ -89,6 +94,7 @@ static void test_heap(void) {
     free(mem);
 }
 
+// Uji berkas: buat, baca, ubah, hapus, batas ruang, dan izin akses
 static void test_vfs(void) {
     static char buf[9000];
     vfs_init();
@@ -172,6 +178,7 @@ static void test_vfs(void) {
     CHECK(cnt == 1);
 }
 
+// Uji login dan password
 static void test_auth(void) {
     auth_init();
     CHECK(auth_uid() == 0);
@@ -185,62 +192,62 @@ static void test_auth(void) {
     CHECK(auth_find("tidakada") == -1 && auth_name(1000) && strcmp(auth_name(1000), "prabowo") == 0);
 }
 
-
+// Uji tambah, hapus, ganti nama, dan ganti password pengguna
 static void test_auth_manage(void) {
     auth_init();
     CHECK(auth_user_count() == 3);
     int u = auth_add("dina", "rahasia");
     CHECK(u == 1002 && auth_find("dina") == 1002 && auth_user_count() == 4);
-    CHECK(auth_add("dina", "x") == AUTH_EEXIST);              /* nama kembar */
+    CHECK(auth_add("dina", "x") == AUTH_EEXIST);
     CHECK(auth_add("teddy", "x") == AUTH_EEXIST);
-    CHECK(auth_add("", "x") == AUTH_EINVAL);                  /* nama kosong */
-    CHECK(auth_add("a b", "x") == AUTH_EINVAL);               /* spasi */
+    CHECK(auth_add("", "x") == AUTH_EINVAL);
+    CHECK(auth_add("a b", "x") == AUTH_EINVAL);
     CHECK(auth_add("a/b", "x") == AUTH_EINVAL);
     CHECK(auth_add("namayangsangatpanjang", "x") == AUTH_EINVAL);
-    CHECK(auth_add("ok_1-x", "") == AUTH_EINVAL);             /* password kosong */
-    CHECK(auth_add("ok_1-x", "123456789012345678901234567890123") == AUTH_EINVAL);   /* >31 */
-    CHECK(auth_login("dina", "salah") == 0);                  /* root: tanpa password */
+    CHECK(auth_add("ok_1-x", "") == AUTH_EINVAL);
+    CHECK(auth_add("ok_1-x", "123456789012345678901234567890123") == AUTH_EINVAL);
+    CHECK(auth_login("dina", "salah") == 0);
     CHECK(auth_uid() == 1002);
-    CHECK(auth_login("root", "root123") == 0 && auth_uid() == 0);   /* dari dina perlu pw root: benar */
+    CHECK(auth_login("root", "root123") == 0 && auth_uid() == 0);
     auth_set_uid(1000);
     CHECK(auth_login("dina", "salah") == -1);
     CHECK(auth_login("dina", "rahasia") == 0 && auth_uid() == 1002);
     CHECK(auth_check_password("dina", "rahasia") == 1 && auth_check_password("dina", "x") == 0);
 
-    CHECK(auth_set_password("dina", "baru123") == AUTH_OK);   /* ganti password */
+    CHECK(auth_set_password("dina", "baru123") == AUTH_OK);
     CHECK(auth_check_password("dina", "rahasia") == 0 && auth_check_password("dina", "baru123") == 1);
     CHECK(auth_set_password("tidakada", "x") == AUTH_ENOENT);
     CHECK(auth_set_password("dina", "") == AUTH_EINVAL);
 
-    CHECK(auth_rename("dina", "dini") == AUTH_OK);            /* ganti nama, uid tetap */
+    CHECK(auth_rename("dina", "dini") == AUTH_OK);
     CHECK(auth_find("dina") == -1 && auth_find("dini") == 1002 && strcmp(auth_name(1002), "dini") == 0);
-    CHECK(auth_check_password("dini", "baru123") == 1);       /* password ikut */
+    CHECK(auth_check_password("dini", "baru123") == 1);
     CHECK(auth_rename("dini", "teddy") == AUTH_EEXIST);
     CHECK(auth_rename("dini", "bad name") == AUTH_EINVAL);
-    CHECK(auth_rename("root", "admin") == AUTH_EPERM);        /* root dilindungi */
+    CHECK(auth_rename("root", "admin") == AUTH_EPERM);
     CHECK(auth_rename("xyz", "abc") == AUTH_ENOENT);
 
-    CHECK(auth_del("dini") == AUTH_EPERM);                    /* sedang aktif (uid 1002) */
+    CHECK(auth_del("dini") == AUTH_EPERM);
     auth_set_uid(0);
     CHECK(auth_del("root") == AUTH_EPERM);
     CHECK(auth_del("tidakada") == AUTH_ENOENT);
     CHECK(auth_del("dini") == AUTH_OK && auth_user_count() == 3 && auth_find("dini") == -1);
-    CHECK(auth_name(1002) == NULL);                           /* uid yatim -> "?" di ls */
+    CHECK(auth_name(1002) == NULL);
     int u2 = auth_add("eka", "pw");
-    CHECK(u2 == 1003);                                        /* UID TIDAK dipakai ulang */
+    CHECK(u2 == 1003);
 
-    /* batas jumlah pengguna */
     int made = 0;
     for (int i = 0; i < 10; i++) { char n[16]; snprintf(n, sizeof n, "u%d", i); if (auth_add(n, "p") > 0) made++; else break; }
     CHECK(auth_user_count() == AUTH_MAX && made == AUTH_MAX - 4);
     CHECK(auth_add("lagi", "p") == AUTH_EFULL);
     CHECK(auth_user_at(AUTH_MAX, NULL) == NULL && auth_user_at(0, NULL) != NULL);
     for (int i = 0; i < 10; i++) { char n[16]; snprintf(n, sizeof n, "u%d", i); auth_del(n); }
-    CHECK(auth_user_count() == 4);                            /* root, prabowo, teddy, eka */
-    auth_init();                                              /* reboot -> kembali bawaan */
+    CHECK(auth_user_count() == 4);
+    auth_init();
     CHECK(auth_user_count() == 3 && auth_find("eka") == -1 && auth_find("prabowo") == 1000);
 }
 
+// Jalankan semua uji
 int main(void) {
     test_printf(); test_heap(); test_vfs(); test_auth(); test_auth_manage();
     printf("%d pengecekan, %d gagal -> %s\n", total, fails, fails ? "GAGAL" : "SEMUA LULUS");

@@ -1,3 +1,4 @@
+// thread.c - thread, status, dan penjadwal Round Robin preemptive
 #include "thread.h"
 #include "sync.h"
 #include "heap.h"
@@ -5,45 +6,64 @@
 #include "arch.h"
 #include "console.h"
 
+// Tabel thread (maksimal 32)
 static thread_t table[MAX_THREADS];
+// Thread yang sedang jalan, dan idle (jalan jika tidak ada yang siap)
 static thread_t *current, *idle;
+// Antrian thread READY (masuk duluan, keluar duluan)
 static thread_t *rq_head, *rq_tail;
+// Nomor thread berikutnya
 static int next_tid = 2;
+// 1 = tampilkan setiap perubahan status
 static int trace;
+// Jumlah detak timer sejak boot (1 tick = 1 ms)
 static volatile uint32_t g_ticks;
 static uint32_t n_switches;
 
+// Nama status untuk ditampilkan
 static const char *snames[] = { "UNUSED", "NEW", "READY", "RUNNING", "WAITING", "TERMINATED" };
+// Nama status untuk ditampilkan
 const char *tstate_name(tstate_t s) { return snames[s]; }
 
+// Jumlah tick sejak boot
 uint32_t get_ticks(void) { return g_ticks; }
+// Jumlah context switch sejak boot
 uint32_t sched_switches(void) { return n_switches; }
+// Nyalakan atau matikan trace status
 void sched_set_trace(int on) { trace = on; }
+// Apakah trace sedang menyala
 int sched_get_trace(void) { return trace; }
+// Thread yang sedang berjalan
 thread_t *thread_self(void) { return current; }
+// Thread di slot ke-i
 thread_t *thread_at(int i) { return (i >= 0 && i < MAX_THREADS) ? &table[i] : NULL; }
 
+// Cari thread dari nomornya
 thread_t *thread_by_tid(int tid) {
     for (int i = 0; i < MAX_THREADS; i++)
         if (table[i].state != TS_UNUSED && table[i].tid == tid) return &table[i];
     return NULL;
 }
 
+// Ubah status thread (dicetak jika trace aktif)
 static void set_state(thread_t *t, tstate_t s) {
     if (trace) kprintf("  [sched] T%d %-9s: %s -> %s\n", t->tid, t->name, snames[t->state], snames[s]);
     t->state = s;
 }
 
+// Masukkan thread ke akhir antrian
 static void rq_enqueue(thread_t *t) {
     t->qnext = NULL;
     if (rq_tail) rq_tail->qnext = t; else rq_head = t;
     rq_tail = t;
 }
+// Ambil thread paling depan dari antrian
 static thread_t *rq_dequeue(void) {
     thread_t *t = rq_head;
     if (t) { rq_head = t->qnext; if (!rq_head) rq_tail = NULL; t->qnext = NULL; }
     return t;
 }
+// Keluarkan thread tertentu dari antrian
 static void rq_remove(thread_t *t) {
     thread_t *prev = NULL;
     for (thread_t *p = rq_head; p; prev = p, p = p->qnext) {
@@ -56,9 +76,11 @@ static void rq_remove(thread_t *t) {
     }
 }
 
+// Pilih thread berikutnya lalu pindahkan CPU ke sana
 static void switch_to_next(void) {
     thread_t *prev = current;
     thread_t *next = rq_dequeue();
+    // Tidak ada yang siap: jalankan idle
     if (!next) next = idle;
     if (next == prev) {
         if (prev->state != TS_RUNNING) set_state(prev, TS_RUNNING);
@@ -68,10 +90,12 @@ static void switch_to_next(void) {
     next->quantum_left = QUANTUM_TICKS;
     current = next;
     n_switches++;
+    // Tukar stack. Baris sesudahnya baru jalan saat thread ini dijadwalkan lagi
     switch_context(&prev->esp, next->esp);
 
 }
 
+// Ubah thread sekarang jadi WAITING lalu pindah ke thread lain
 void thread_block_current(wait_t kind, void *obj) {
     current->wait_kind = kind;
     current->wait_obj = obj;
@@ -79,6 +103,7 @@ void thread_block_current(wait_t kind, void *obj) {
     switch_to_next();
 }
 
+// Bangunkan thread: WAITING menjadi READY
 void thread_wake(thread_t *t) {
     if (t->state != TS_WAITING) return;
     t->wait_kind = WAIT_NONE;
@@ -87,14 +112,17 @@ void thread_wake(thread_t *t) {
     rq_enqueue(t);
 }
 
+// Awal setiap thread baru: nyalakan interupsi, jalankan fungsinya, lalu keluar
 static void thread_entry(void) {
     cpu_sti();
     current->entry(current->arg);
     thread_exit(0);
 }
 
+// Thread idle: diam sampai ada interupsi
 static void idle_fn(void *arg) { (void)arg; for (;;) cpu_hlt(); }
 
+// Siapkan stack awal supaya switch_context bisa masuk ke thread_entry
 static void build_stack(thread_t *t) {
     uint32_t *sp = (uint32_t *)(t->stack + STACK_SIZE);
     *--sp = 0;
@@ -106,6 +134,7 @@ static void build_stack(thread_t *t) {
     t->esp = (uint32_t)(uintptr_t)sp;
 }
 
+// Cari slot kosong, atau pakai ulang slot thread yang sudah selesai
 static thread_t *alloc_slot(void) {
     for (int i = 0; i < MAX_THREADS; i++)
         if (table[i].state == TS_UNUSED) return &table[i];
@@ -118,6 +147,7 @@ static thread_t *alloc_slot(void) {
     return NULL;
 }
 
+// Buat thread: siapkan slot dan stack, status NEW lalu READY
 static thread_t *create_internal(const char *name, void (*fn)(void *), void *arg, int tid, int enqueue) {
     uint32_t f = irq_save();
     thread_t *t = alloc_slot();
@@ -142,6 +172,7 @@ static thread_t *create_internal(const char *name, void (*fn)(void *), void *arg
     return t;
 }
 
+// Buat thread biasa dan langsung masukkan ke antrian
 thread_t *thread_create(const char *name, void (*fn)(void *), void *arg) {
     uint32_t f = irq_save();
     int tid = next_tid++;
@@ -149,6 +180,7 @@ thread_t *thread_create(const char *name, void (*fn)(void *), void *arg) {
     return create_internal(name, fn, arg, tid, 1);
 }
 
+// Siapkan thread idle (tid 0) dan thread shell (tid 1)
 void sched_init(void) {
     memset(table, 0, sizeof(table));
     idle = create_internal("idle", idle_fn, NULL, 0, 0);
@@ -163,12 +195,14 @@ void sched_init(void) {
     current = m;
 }
 
+// Bangunkan thread yang menunggu thread ini selesai
 static void wake_joiners(thread_t *t) {
     for (int i = 0; i < MAX_THREADS; i++)
         if (table[i].state == TS_WAITING && table[i].wait_kind == WAIT_JOIN && table[i].wait_obj == t)
             thread_wake(&table[i]);
 }
 
+// Thread selesai: jadi TERMINATED lalu pindah
 void thread_exit(int code) {
     irq_save();
     current->exit_code = code;
@@ -178,6 +212,7 @@ void thread_exit(int code) {
     panic("thread_exit: thread TERMINATED dijadwalkan kembali");
 }
 
+// Serahkan CPU secara sukarela
 void thread_yield(void) {
     uint32_t f = irq_save();
     if (rq_head && current != idle) {
@@ -188,6 +223,7 @@ void thread_yield(void) {
     irq_restore(f);
 }
 
+// Tidur sekian milidetik (status WAITING)
 void thread_sleep(uint32_t ms) {
     if (ms == 0) { thread_yield(); return; }
     uint32_t f = irq_save();
@@ -196,6 +232,7 @@ void thread_sleep(uint32_t ms) {
     irq_restore(f);
 }
 
+// Tunggu thread lain sampai selesai
 int thread_join(thread_t *t) {
     uint32_t f = irq_save();
     int tid = t->tid;
@@ -206,6 +243,7 @@ int thread_join(thread_t *t) {
     return code;
 }
 
+// Hentikan paksa thread lain dan lepas mutex miliknya
 int thread_kill(int tid) {
     thread_t *t = thread_by_tid(tid);
     if (!t || t->state == TS_TERMINATED) return -1;
@@ -226,6 +264,7 @@ int thread_kill(int tid) {
     return 0;
 }
 
+// Bebaskan stack thread yang sudah selesai
 void thread_reap(void) {
     uint32_t f = irq_save();
     for (int i = 0; i < MAX_THREADS; i++) {
@@ -235,6 +274,7 @@ void thread_reap(void) {
     irq_restore(f);
 }
 
+// Dipanggil tiap 1 ms oleh timer: bangunkan yang tidur, cek jatah waktu
 void sched_tick(void) {
     g_ticks++;
     for (int i = 0; i < MAX_THREADS; i++) {
@@ -243,11 +283,13 @@ void sched_tick(void) {
             thread_wake(t);
     }
     current->cpu_ticks++;
+    // Idle langsung diganti begitu ada thread siap
     if (current == idle) {
         if (rq_head) { set_state(idle, TS_READY); switch_to_next(); }
         return;
     }
     if (current->quantum_left > 0) current->quantum_left--;
+    // Jatah habis dan ada thread lain siap: ganti (preempt)
     if (current->quantum_left == 0) {
         if (rq_head) {
             set_state(current, TS_READY);

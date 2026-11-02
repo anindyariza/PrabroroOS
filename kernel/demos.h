@@ -1,3 +1,4 @@
+// demos.h - skenario demo dan uji otomatis yang dipanggil dari shell
 #ifndef DEMOS_H
 #define DEMOS_H
 void ps_print(void);

@@ -1,11 +1,14 @@
+// heap.c - alokator memori: first-fit, pecah blok, gabung blok bebas
 #include "heap.h"
 #include "arch.h"
 #include "lib.h"
 
+// Penanda blok terpakai dan bebas (juga untuk mendeteksi kerusakan)
 #define MAGIC_USED 0xA110C8EDu
 #define MAGIC_FREE 0xF4EEB10Cu
 #define ALIGN8(x) (((x) + 7u) & ~(size_t)7u)
 
+// Kepala di depan setiap blok memori
 typedef struct block {
     uint32_t magic;
     uint32_t size;
@@ -15,11 +18,13 @@ typedef struct block {
 #define HDR ALIGN8(sizeof(block_t))
 #define MIN_PAYLOAD 16
 
+// Blok pertama dan catatan statistik
 static block_t *first;
 static size_t heap_total;
 static uint8_t *heap_lo, *heap_hi;
 static uint32_t n_allocs, n_frees, n_failed;
 
+// Awali heap sebagai satu blok bebas besar
 void heap_init(void *base, size_t size) {
     uintptr_t b = ALIGN8((uintptr_t)base);
     size -= (size_t)(b - (uintptr_t)base);
@@ -34,6 +39,7 @@ void heap_init(void *base, size_t size) {
     n_allocs = n_frees = n_failed = 0;
 }
 
+// Alokasi: cari blok bebas pertama yang cukup; NULL jika memori habis
 void *kmalloc(size_t size) {
     if (size == 0) return NULL;
     uint32_t f = irq_save();
@@ -42,6 +48,7 @@ void *kmalloc(size_t size) {
     for (block_t *b = first; b; b = b->next) {
         if (b->magic != MAGIC_FREE && b->magic != MAGIC_USED) { n_failed++; irq_restore(f); return NULL; }
         if (b->magic != MAGIC_FREE || b->size < size) continue;
+        // Blok terlalu besar: pecah, sisanya tetap bebas
         if (b->size >= size + HDR + MIN_PAYLOAD) {
             block_t *n = (block_t *)((uint8_t *)b + HDR + size);
             n->magic = MAGIC_FREE;
@@ -62,6 +69,7 @@ void *kmalloc(size_t size) {
     return NULL;
 }
 
+// Bebaskan blok; tolak pointer tidak valid dan double free
 int kfree(void *ptr) {
     if (!ptr) return KFREE_INVALID;
     uint8_t *p = ptr;
@@ -72,6 +80,7 @@ int kfree(void *ptr) {
     if (b->magic != MAGIC_USED) { irq_restore(f); return KFREE_INVALID; }
     b->magic = MAGIC_FREE;
     n_frees++;
+    // Gabung dengan blok bebas di sebelahnya agar tidak terfragmentasi
     if (b->next && b->next->magic == MAGIC_FREE) {
         block_t *n = b->next;
         b->size += (uint32_t)(HDR + n->size);
@@ -90,6 +99,7 @@ int kfree(void *ptr) {
     return KFREE_OK;
 }
 
+// Hitung statistik untuk perintah mem
 void heap_get_stats(heap_stats_t *st) {
     uint32_t f = irq_save();
     memset(st, 0, sizeof(*st));
@@ -108,6 +118,7 @@ void heap_get_stats(heap_stats_t *st) {
     irq_restore(f);
 }
 
+// Periksa keutuhan semua blok (0 = baik)
 int heap_check(void) {
     size_t sum = 0;
     for (block_t *b = first; b; b = b->next) {

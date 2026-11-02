@@ -1,4 +1,4 @@
-/* Uji end-to-end SHELL ASLI: input diketik dari skrip, jalan di atas scheduler asli (proses Linux 32-bit). */
+// shell_sim.c - uji shell asli: ketikan dikirim otomatis dari skrip
 #include <stdint.h>
 #include "arch.h"
 #include "thread.h"
@@ -28,6 +28,7 @@ __asm__(".globl restorer\nrestorer:\n mov $173, %eax\n int $0x80\n");
 extern void restorer(void);
 struct ksigaction { void *handler; unsigned long flags; void *restorer; uint64_t mask; };
 
+// Ketikan yang dikirim ke shell
 static const char *script =
     "help user\n"
     "adduser dina rahasia\n"
@@ -79,6 +80,7 @@ static const char *script =
     "acltest\n"
     "users\n";
 static int pos;
+// Input shell diambil dari skrip, bukan keyboard
 int console_getc(void) {
     if (script[pos]) return (unsigned char)script[pos++];
     kprintf("\n[SKRIP SELESAI]\n"); sys(1, 0, 0, 0, 0); return 0;
@@ -86,6 +88,7 @@ int console_getc(void) {
 int console_getc_nb(void) { return -1; }
 
 static uint8_t heap_area[2 * 1024 * 1024] __attribute__((aligned(16)));
+// Siapkan OS lalu jalankan shell asli
 void sim_main(void) {
     heap_init(heap_area, sizeof heap_area);
     sched_init(); vfs_init(); auth_init();

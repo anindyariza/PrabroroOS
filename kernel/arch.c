@@ -1,15 +1,19 @@
+// arch.c - interupsi (IDT), PIC, timer PIT, dan penanganan error CPU
 #include "arch.h"
 #include "lib.h"
 #include "console.h"
 
+// Satu entri tabel interupsi (IDT)
 struct idt_entry { uint16_t lo; uint16_t sel; uint8_t zero; uint8_t flags; uint16_t hi; } __attribute__((packed));
 struct idt_ptr   { uint16_t limit; uint32_t base; } __attribute__((packed));
 
 static struct idt_entry idt[256];
 static struct idt_ptr idtp;
 extern uint32_t isr_stub_table[48];
+// Fungsi yang dipanggil untuk tiap IRQ
 static irq_handler_t irq_handlers[16];
 
+// Nama error CPU untuk pesan panic
 static const char *exc_name[32] = {
     "Divide Error", "Debug", "NMI", "Breakpoint", "Overflow", "BOUND Range", "Invalid Opcode",
     "Device Not Available", "Double Fault", "Coprocessor Overrun", "Invalid TSS", "Segment Not Present",
@@ -18,6 +22,7 @@ static const char *exc_name[32] = {
     "Reserved", "Reserved", "Reserved", "Reserved", "Reserved", "Reserved", "Reserved", "Security", "Reserved"
 };
 
+// Isi IDT dengan 48 pintu masuk interupsi
 void idt_init(void) {
     for (int i = 0; i < 48; i++) {
         uint32_t a = isr_stub_table[i];
@@ -32,6 +37,7 @@ void idt_init(void) {
     __asm__ volatile("lidt %0" : : "m"(idtp));
 }
 
+// Geser nomor IRQ ke 32-47 agar tidak bentrok dengan error CPU
 void pic_init(void) {
     outb(0x20, 0x11); outb(0xA0, 0x11);
     outb(0x21, 0x20); outb(0xA1, 0x28);
@@ -41,6 +47,7 @@ void pic_init(void) {
     outb(0xA1, 0xFF);
 }
 
+// Atur timer agar berdetak hz kali per detik
 void pit_init(uint32_t hz) {
     uint32_t div = 1193182 / hz;
     outb(0x43, 0x36);
@@ -48,8 +55,10 @@ void pit_init(uint32_t hz) {
     outb(0x40, (uint8_t)(div >> 8));
 }
 
+// Pasang fungsi penangan untuk satu IRQ
 void irq_install(int irq, irq_handler_t h) { irq_handlers[irq] = h; }
 
+// Hentikan sistem dengan pesan error
 void panic(const char *msg) {
     __asm__ volatile("cli");
     console_setcolor(C_WHITE, C_RED);
@@ -57,6 +66,7 @@ void panic(const char *msg) {
     for (;;) __asm__ volatile("hlt");
 }
 
+// Error CPU: tampilkan register lalu berhenti
 static void exception_panic(regs_t *r) {
     uint32_t cr2;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
@@ -70,10 +80,12 @@ static void exception_panic(regs_t *r) {
     for (;;) __asm__ volatile("cli; hlt");
 }
 
+// Pintu masuk semua interupsi (dipanggil dari isr.S)
 void isr_handler(regs_t *r) {
     if (r->int_no >= 32) {
         int irq = (int)r->int_no - 32;
 
+        // Kirim EOI sebelum handler, karena timer bisa pindah thread di tengah handler
         if (irq >= 8) outb(0xA0, 0x20);
         outb(0x20, 0x20);
         if (irq_handlers[irq]) irq_handlers[irq](r);

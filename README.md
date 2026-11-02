@@ -75,4 +75,4 @@ jadi hilang setelah reboot.
 - Layar tetap 80 x 25 karakter.
 - Scroll layar: PageUp, PageDown, panah atas/bawah, Home, End.
 - Proteksi memakai hak akses berkas; user mode dan kernel mode (ring 3) belum ada.
-- Kode dibuat dengan bantuan AI (Claude untuk bantuan coding, Gemini untuk saran pengeditan dan riset, dan perplexity untuk mencari jurnal relevan untuk menguatkan hasil riset kami mengenai membangun miniOS ini).
+- Kode dibuat dengan bantuan AI (Claude, Anthropic).

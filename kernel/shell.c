@@ -1,3 +1,4 @@
+// shell.c - antarmuka perintah (CLI) prabroro-sh
 #include "shell.h"
 #include "console.h"
 #include "thread.h"
@@ -9,10 +10,12 @@
 #include "lib.h"
 #include "arch.h"
 
+// Batas panjang baris, jumlah argumen, dan ukuran penyangga berkas
 #define LINE_MAX 160
 #define MAX_ARGS 8
 #define FILE_BUF 8192
 
+// Satu perintah: nama, kelompok, bantuan, khusus root atau tidak, dan fungsinya
 typedef struct {
     const char *name;
     const char *group;
@@ -23,6 +26,7 @@ typedef struct {
 
 static const cmd_t *get_cmds(void);
 
+// Baca satu baris ketikan; echo=0 untuk password (tidak ditampilkan)
 static int readline(char *buf, int max, int echo) {
     int n = 0;
     for (;;) {
@@ -37,6 +41,7 @@ static int readline(char *buf, int max, int echo) {
     }
 }
 
+// Pecah baris menjadi kata-kata (argumen)
 static int tokenize(char *line, char **argv, int max) {
     int argc = 0;
     char *p = line;
@@ -49,12 +54,14 @@ static int tokenize(char *line, char **argv, int max) {
     return argc;
 }
 
+// Lewati n kata pertama untuk mengambil sisa teks
 static const char *skip_words(const char *s, int n) {
     while (n--) { while (*s == ' ') s++; while (*s && *s != ' ') s++; }
     while (*s == ' ') s++;
     return s;
 }
 
+// Ubah tulisan backslash-n menjadi baris baru
 static int unescape(const char *in, char *out, int max) {
     int n = 0;
     while (*in && n < max - 1) {
@@ -67,8 +74,10 @@ static int unescape(const char *in, char *out, int max) {
     return n;
 }
 
+// Tampilkan cara pakai perintah
 static void need_args(const char *usage) { kprintf("Penggunaan: %s\n", usage); }
 
+// Daftar kelompok untuk perintah help
 static const struct { const char *name, *desc; } groups[] = {
     { "umum",   "perintah dasar" },
     { "thread", "thread, status, dan penjadwal" },
@@ -80,14 +89,16 @@ static const struct { const char *name, *desc; } groups[] = {
     { NULL, NULL }
 };
 
+// Cetak nama perintah satu kelompok (bintang = khusus root)
 static void print_group_names(const char *g) {
     for (const cmd_t *c = get_cmds(); c->name; c++)
         if (strcmp(c->group, g) == 0) kprintf("%s%s ", c->name, c->root_only ? "*" : "");
 }
 
+// help: ringkasan, help <kelompok>, atau help <perintah>
 static void cmd_help(int argc, char **argv, const char *raw) {
     (void)raw;
-    if (argc < 2) {                                   /* ringkasan per kelompok */
+    if (argc < 2) {
         kprintf("Bantuan PrabroroOS. Ketik 'help <kelompok>' untuk rincian ('*' = hanya root)\n");
         for (int i = 0; groups[i].name; i++) {
             kprintf("  %-7s ", groups[i].name);
@@ -96,7 +107,7 @@ static void cmd_help(int argc, char **argv, const char *raw) {
         }
         return;
     }
-    for (int i = 0; groups[i].name; i++) {            /* help <kelompok> */
+    for (int i = 0; groups[i].name; i++) {
         if (strcmp(argv[1], groups[i].name) != 0) continue;
         kprintf("[%s] %s\n", groups[i].name, groups[i].desc);
         for (const cmd_t *c = get_cmds(); c->name; c++)
@@ -104,7 +115,7 @@ static void cmd_help(int argc, char **argv, const char *raw) {
                 kprintf("  %-9s%c %s\n", c->name, c->root_only ? '*' : ' ', c->help);
         return;
     }
-    for (const cmd_t *c = get_cmds(); c->name; c++) { /* help <perintah> */
+    for (const cmd_t *c = get_cmds(); c->name; c++) {
         if (strcmp(argv[1], c->name) == 0) {
             kprintf("%s%s : %s\n", c->name, c->root_only ? " (hanya root)" : "", c->help);
             return;
@@ -113,6 +124,7 @@ static void cmd_help(int argc, char **argv, const char *raw) {
     kprintf("help: '%s' bukan kelompok/perintah. Ketik 'help' untuk daftar.\n", argv[1]);
 }
 
+// about: tentang PrabroroOS
 static void cmd_about(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     kprintf("PrabroroOS v1.0 - Mini OS x86 32-bit (ditulis dengan C + GNU Assembly)\n");
@@ -120,21 +132,26 @@ static void cmd_about(int argc, char **argv, const char *raw) {
     kprintf("        mutex/semaphore, deteksi deadlock, heap allocator, VFS+RAMFS, hak akses user.\n");
 }
 
+// clear: bersihkan layar
 static void cmd_clear(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; console_clear(); }
 
+// echo: cetak teks
 static void cmd_echo(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv;
     kprintf("%s\n", skip_words(raw, 1));
 }
 
+// uptime: lama OS menyala
 static void cmd_uptime(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     uint32_t t = get_ticks(), s = t / TIMER_HZ;
     kprintf("Uptime: %u detik (%u tick, timer %d Hz)\n", s, t, TIMER_HZ);
 }
 
+// ps: daftar thread dan statusnya
 static void cmd_ps(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; ps_print(); }
 
+// sched: info penjadwal dan jumlah context switch
 static void cmd_sched(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     kprintf("Penjadwal    : Round Robin preemptive (antrian FIFO)\n");
@@ -144,6 +161,7 @@ static void cmd_sched(int argc, char **argv, const char *raw) {
     ps_print();
 }
 
+// trace: tampilkan atau sembunyikan perubahan status thread
 static void cmd_trace(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("trace on|off"); return; }
@@ -151,8 +169,10 @@ static void cmd_trace(int argc, char **argv, const char *raw) {
     kprintf("Trace perubahan status thread: %s\n", sched_get_trace() ? "on" : "off");
 }
 
+// threads: demo dua thread
 static void cmd_threads(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_threads(); }
 
+// sleep: shell tidur sekian milidetik
 static void cmd_sleep(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("sleep <ms>"); return; }
@@ -161,6 +181,7 @@ static void cmd_sleep(int argc, char **argv, const char *raw) {
     kprintf("bangun (status READY -> RUNNING)\n");
 }
 
+// kill: hentikan thread
 static void cmd_kill(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("kill <tid>"); return; }
@@ -170,6 +191,7 @@ static void cmd_kill(int argc, char **argv, const char *raw) {
     else kprintf("Thread %d tidak ditemukan atau sudah selesai\n", atoi(argv[1]));
 }
 
+// race: demo race condition (tanpa dan dengan pengunci)
 static void cmd_race(int argc, char **argv, const char *raw) {
     (void)raw;
     int iters = 200000;
@@ -181,17 +203,21 @@ static void cmd_race(int argc, char **argv, const char *raw) {
     else need_args("race [none|mutex|sem] [iterasi]   (tanpa argumen: bandingkan none vs mutex)");
 }
 
+// deadlock: demo deadlock, atau deadlock fix untuk solusinya
 static void cmd_deadlock(int argc, char **argv, const char *raw) {
     (void)raw;
     demo_deadlock(argc >= 2 && strcmp(argv[1], "fix") == 0);
 }
 
+// Tabel pointer hasil malloc manual
 #define SLOTS 16
 static void *slot_ptr[SLOTS];
 static uint32_t slot_size[SLOTS];
 
+// mem: statistik memori
 static void cmd_mem(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; mem_print(); }
 
+// malloc: alokasi memori ke satu slot
 static void cmd_malloc(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("malloc <byte>"); return; }
@@ -207,6 +233,7 @@ static void cmd_malloc(int argc, char **argv, const char *raw) {
     kprintf("Slot %d: %d byte dialokasikan di %p\n", id, n, p);
 }
 
+// free: bebaskan memori di satu slot
 static void cmd_free(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("free <id slot>"); return; }
@@ -217,12 +244,16 @@ static void cmd_free(int argc, char **argv, const char *raw) {
     slot_ptr[id] = NULL;
 }
 
+// memtest: uji alokator sampai kehabisan memori
 static void cmd_memtest(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_memtest(); }
 
+// Penyangga untuk membaca isi berkas
 static char fbuf[FILE_BUF + 1];
 
+// Ubah izin berkas menjadi tulisan
 static void perm_str(const vfs_stat_t *st, char *out) { vfs_perm_string(st->operm, st->gperm, out); }
 
+// ls: daftar berkas
 static void cmd_ls(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     vfs_stat_t st; char p[8];
@@ -238,17 +269,20 @@ static void cmd_ls(int argc, char **argv, const char *raw) {
     kprintf("%d berkas, blok bebas %u/%u (@%u byte)\n", n, fr, tot, bs);
 }
 
+// Cetak hasil operasi berkas
 static void report(const char *what, const char *name, int rc) {
     if (rc >= 0) kprintf("%s '%s': OK\n", what, name);
     else kprintf("%s '%s' gagal: %s\n", what, name, vfs_strerror(rc));
 }
 
+// create: buat berkas kosong
 static void cmd_create(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("create <nama>"); return; }
     report("create", argv[1], vfs_create(argv[1], auth_uid()));
 }
 
+// cat: tampilkan isi berkas
 static void cmd_cat(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("cat <nama>"); return; }
@@ -259,6 +293,7 @@ static void cmd_cat(int argc, char **argv, const char *raw) {
     if (r == 0 || fbuf[r - 1] != '\n') kprintf("\n");
 }
 
+// Dipakai write dan append; berkas dibuat otomatis jika belum ada
 static void do_write(int argc, char **argv, const char *raw, int append) {
     if (argc < 3) { need_args(append ? "append <nama> <teks>" : "write <nama> <teks>   (gunakan \\n untuk baris baru)"); return; }
     static char text[LINE_MAX];
@@ -271,15 +306,19 @@ static void do_write(int argc, char **argv, const char *raw, int append) {
     if (r >= 0) kprintf("%s '%s': %d byte ditulis\n", append ? "append" : "write", argv[1], r);
     else report(append ? "append" : "write", argv[1], r);
 }
+// write: ganti seluruh isi berkas
 static void cmd_write(int argc, char **argv, const char *raw) { do_write(argc, argv, raw, 0); }
+// append: tambah isi di akhir berkas
 static void cmd_append(int argc, char **argv, const char *raw) { do_write(argc, argv, raw, 1); }
 
+// rm: hapus berkas
 static void cmd_rm(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("rm <nama>"); return; }
     report("rm", argv[1], vfs_delete(argv[1], auth_uid()));
 }
 
+// stat: rincian berkas
 static void cmd_stat(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("stat <nama>"); return; }
@@ -292,12 +331,14 @@ static void cmd_stat(int argc, char **argv, const char *raw) {
             st.name, o ? o : "?", st.uid, p, st.operm, st.gperm, st.size, st.blocks, st.mtime);
 }
 
+// chmod: ubah izin berkas
 static void cmd_chmod(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 3) { need_args("chmod <OG> <nama>   contoh: chmod 64 file.txt (O=pemilik, G=lainnya; r=4 w=2 x=1)"); return; }
     report("chmod", argv[2], vfs_chmod(argv[2], atoi(argv[1]), auth_uid()));
 }
 
+// chown: ganti pemilik berkas (root)
 static void cmd_chown(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 3) { need_args("chown <user> <nama>"); return; }
@@ -306,14 +347,18 @@ static void cmd_chown(int argc, char **argv, const char *raw) {
     report("chown", argv[2], vfs_chown(argv[2], u, auth_uid()));
 }
 
+// fstest: uji otomatis buat, baca, ubah, hapus
 static void cmd_fstest(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_fstest(); }
+// acltest: uji otomatis hak akses
 static void cmd_acltest(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_acltest(); }
 
+// whoami: pengguna yang aktif
 static void cmd_whoami(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     kprintf("%s (uid %d)\n", auth_name(auth_uid()), auth_uid());
 }
 
+// users: daftar pengguna
 static void cmd_users(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     for (int i = 0; i < auth_user_count(); i++) {
@@ -322,6 +367,7 @@ static void cmd_users(int argc, char **argv, const char *raw) {
     }
 }
 
+// su: pindah pengguna (non-root harus memasukkan password)
 static void cmd_su(int argc, char **argv, const char *raw) {
     (void)raw;
     const char *target = argc >= 2 ? argv[1] : "root";
@@ -332,6 +378,7 @@ static void cmd_su(int argc, char **argv, const char *raw) {
     else kprintf("su: autentikasi gagal\n");
 }
 
+// Minta password dua kali agar tidak salah ketik
 static void read_pw_twice(const char *prompt1, const char *prompt2, char *out, int max, int *ok) {
     char again[AUTH_PW_MAX + 1];
     kprintf("%s", prompt1); readline(out, max, 0);
@@ -339,6 +386,7 @@ static void read_pw_twice(const char *prompt1, const char *prompt2, char *out, i
     *ok = strcmp(out, again) == 0;
 }
 
+// adduser: tambah pengguna (root)
 static void cmd_adduser(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("adduser <nama> [password]   (tanpa password: akan diminta, tidak tampil)"); return; }
@@ -354,6 +402,7 @@ static void cmd_adduser(int argc, char **argv, const char *raw) {
     else kprintf("adduser gagal: %s\n", auth_strerror(r));
 }
 
+// deluser: hapus pengguna (root)
 static void cmd_deluser(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("deluser <nama>"); return; }
@@ -363,6 +412,7 @@ static void cmd_deluser(int argc, char **argv, const char *raw) {
     else kprintf("deluser gagal: %s\n", auth_strerror(r));
 }
 
+// rename: ganti nama pengguna (root)
 static void cmd_rename(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 3) { need_args("rename <nama lama> <nama baru>   (mengganti nama PENGGUNA)"); return; }
@@ -371,6 +421,7 @@ static void cmd_rename(int argc, char **argv, const char *raw) {
     else kprintf("rename gagal: %s\n", auth_strerror(r));
 }
 
+// passwd: ganti password; pengguna biasa hanya untuk dirinya sendiri
 static void cmd_passwd(int argc, char **argv, const char *raw) {
     (void)raw;
     int me = auth_uid();
@@ -381,7 +432,7 @@ static void cmd_passwd(int argc, char **argv, const char *raw) {
         return;
     }
     char pw[AUTH_PW_MAX + 1];
-    if (me != AUTH_ROOT_UID) {                         /* pengguna biasa wajib membuktikan password lama */
+    if (me != AUTH_ROOT_UID) {
         kprintf("Password lama: "); readline(pw, sizeof(pw), 0);
         if (!auth_check_password(target, pw)) { kprintf("passwd: password lama salah\n"); return; }
     }
@@ -393,6 +444,7 @@ static void cmd_passwd(int argc, char **argv, const char *raw) {
     else kprintf("passwd gagal: %s\n", auth_strerror(r));
 }
 
+// reboot: mulai ulang
 static void cmd_reboot(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     kprintf("Reboot...\n");
@@ -401,6 +453,7 @@ static void cmd_reboot(int argc, char **argv, const char *raw) {
     for (;;) __asm__ volatile("hlt");
 }
 
+// halt: hentikan sistem
 static void cmd_halt(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     kprintf("Sistem dihentikan. Aman untuk menutup QEMU.\n");
@@ -409,6 +462,7 @@ static void cmd_halt(int argc, char **argv, const char *raw) {
     for (;;) __asm__ volatile("hlt");
 }
 
+// Tabel semua perintah
 static const cmd_t cmds[] = {
     { "help", "umum", "help [kelompok|perintah] bantuan", 0, cmd_help },
     { "about", "umum", "tentang PrabroroOS", 0, cmd_about },
@@ -450,8 +504,10 @@ static const cmd_t cmds[] = {
     { NULL, NULL, NULL, 0, NULL }
 };
 
+// Akses tabel perintah dari fungsi di atas
 static const cmd_t *get_cmds(void) { return cmds; }
 
+// Loop utama: baca perintah, cek izin, lalu jalankan
 void shell_run(void) {
     char line[LINE_MAX], raw[LINE_MAX];
     char *argv[MAX_ARGS];
@@ -471,6 +527,7 @@ void shell_run(void) {
         const cmd_t *c;
         for (c = cmds; c->name; c++) if (strcmp(c->name, argv[0]) == 0) break;
         if (!c->name) { kprintf("%s: perintah tidak dikenal. Ketik 'help'.\n", argv[0]); continue; }
+        // Perintah khusus root ditolak untuk pengguna lain
         if (c->root_only && uid != AUTH_ROOT_UID) {
             kprintf("%s: izin ditolak. Perintah ini hanya untuk root (gunakan 'su').\n", c->name);
             continue;

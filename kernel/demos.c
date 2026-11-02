@@ -1,3 +1,4 @@
+// demos.c - skenario demo dan uji otomatis untuk tiap komponen
 #include "demos.h"
 #include "thread.h"
 #include "sync.h"
@@ -7,6 +8,7 @@
 #include "lib.h"
 #include "console.h"
 
+// Tabel thread (perintah ps)
 void ps_print(void) {
     kprintf("TID NAMA       STATUS      CPU(ms)  MENUNGGU\n");
     for (int i = 0; i < MAX_THREADS; i++) {
@@ -27,6 +29,7 @@ void ps_print(void) {
     }
 }
 
+// Statistik heap (perintah mem)
 void mem_print(void) {
     heap_stats_t s;
     heap_get_stats(&s);
@@ -40,6 +43,7 @@ void mem_print(void) {
             s.allocs, s.frees, s.failed, heap_check() == 0 ? "OK" : "RUSAK");
 }
 
+// Thread A: mencetak lalu tidur (contoh status WAITING)
 static void worker_a(void *arg) {
     (void)arg;
     for (int i = 1; i <= 3; i++) {
@@ -47,6 +51,7 @@ static void worker_a(void *arg) {
         thread_sleep(80);
     }
 }
+// Thread B: menghitung bilangan prima (contoh status RUNNING)
 static void worker_b(void *arg) {
     (void)arg;
     uint32_t count = 0;
@@ -58,6 +63,7 @@ static void worker_b(void *arg) {
     kprintf("  [B] komputasi selesai: ada %u bilangan prima < 30000\n", count);
 }
 
+// Demo dua thread dengan trace perubahan status
 void demo_threads(void) {
     kprintf("== Demo thread & perubahan status (trace aktif) ==\n");
     int old = sched_get_trace();
@@ -72,11 +78,13 @@ void demo_threads(void) {
     ps_print();
 }
 
+// Variabel bersama untuk demo race condition
 static volatile int shared_counter;
 static mutex_t race_mutex;
 static semaphore_t race_sem;
 static int race_mode, race_iters;
 
+// Naikkan counter: baca, tunda sebentar, tulis (celah ini memicu race)
 static void race_worker(void *arg) {
     (void)arg;
     for (int i = 0; i < race_iters; i++) {
@@ -90,6 +98,7 @@ static void race_worker(void *arg) {
     }
 }
 
+// Jalankan dua thread lalu bandingkan hasilnya dengan angka seharusnya
 void demo_race(int mode, int iters) {
     static const char *mname[] = { "TANPA sinkronisasi", "DENGAN mutex", "DENGAN semaphore (biner)" };
     if (iters < 1) iters = 1;
@@ -113,8 +122,10 @@ void demo_race(int mode, int iters) {
     else kprintf("  => RACE CONDITION! %d update hilang\n", expected - actual);
 }
 
+// Dua mutex untuk demo deadlock
 static mutex_t dl_m1, dl_m2;
 
+// Thread A: M1 lalu M2. Thread B: M2 lalu M1 (deadlock), atau sama urutan (aman)
 static void dl_worker(void *arg) {
     int which = (int)(uintptr_t)arg;
     int ordered = which >= 10;
@@ -134,6 +145,7 @@ static void dl_worker(void *arg) {
     kprintf("  [%s] selesai\n", nm);
 }
 
+// fix=0: picu deadlock lalu pulihkan. fix=1: tunjukkan lock ordering
 void demo_deadlock(int fix) {
     mutex_init(&dl_m1, "M1");
     mutex_init(&dl_m2, "M2");
@@ -167,7 +179,9 @@ void demo_deadlock(int fix) {
     }
 }
 
+// Uji alokator
 #define MT_MAX 64
+// Habiskan memori sampai OOM, bebaskan, lalu cek kembali normal
 void demo_memtest(void) {
     static void *ptr[MT_MAX];
     int n = 0, ok = 1;
@@ -213,8 +227,10 @@ void demo_memtest(void) {
             ok ? "PASS" : "FAIL", (uint32_t)a.used, (uint32_t)b.used);
 }
 
+// Cetak PASS atau FAIL
 static int ck(const char *what, int ok) { kprintf("  [%s] %s\n", ok ? "PASS" : "FAIL", what); return ok; }
 
+// Uji buat, baca, ubah, dan hapus berkas
 void demo_fstest(void) {
     static char buf[256];
     int uid = auth_uid(), all = 1, r;
@@ -251,7 +267,9 @@ void demo_fstest(void) {
     kprintf("HASIL: %s\n", all ? "PASS" : "FAIL");
 }
 
+// Uji hak akses
 static int acl_all = 1;
+// Cek hasilnya sesuai harapan (diizinkan atau ditolak)
 static void expect(const char *what, int rc, int should_succeed) {
     int ok = should_succeed ? (rc >= 0) : (rc == VFS_EACCES);
     kprintf("  [%s] %-44s -> %s\n", ok ? "PASS" : "FAIL", what,
@@ -259,6 +277,7 @@ static void expect(const char *what, int rc, int should_succeed) {
     if (!ok) acl_all = 0;
 }
 
+// Coba akses sebagai root lalu sebagai pengguna biasa
 void demo_acltest(void) {
     static char buf[64];
     int saved = auth_uid();

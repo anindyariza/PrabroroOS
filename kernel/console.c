@@ -1,3 +1,4 @@
+// console.c - layar VGA 80x25, port serial, input, dan riwayat scroll
 #include "console.h"
 #include "arch.h"
 #include "thread.h"
@@ -5,35 +6,44 @@
 #ifdef HOST_TEST
 extern uint16_t host_vga[80 * 25];
 #define VGA ((volatile uint16_t *)host_vga)
+// Pengganti port I/O saat diuji di komputer biasa
 static inline void outb(uint16_t p, uint8_t v) { (void)p; (void)v; }
-static inline uint8_t inb(uint16_t p) { (void)p; return 0x20; }   /* THR kosong, tidak ada input */
+static inline uint8_t inb(uint16_t p) { (void)p; return 0x20; }
 #else
 #define VGA ((volatile uint16_t *)0xB8000)
 #endif
+// Port serial pertama
 #define COM1 0x3F8
 
-/* ---- scrollback: baris yang keluar dari atas layar disimpan di ring buffer ---- */
+// Riwayat: 400 baris yang sudah keluar dari atas layar
 #define HIST_LINES 400
 static uint16_t hist[HIST_LINES][80];
-static int hist_head, hist_count;       /* posisi tulis berikutnya, jumlah baris tersimpan */
-static uint16_t live[25][80];           /* salinan layar aktif saat sedang melihat riwayat */
-static int view_off;                    /* 0 = layar aktif; >0 = naik sekian baris */
+static int hist_head, hist_count;
+// Salinan layar aktif saat sedang melihat riwayat
+static uint16_t live[25][80];
+// 0 = layar aktif, lebih dari 0 = naik sekian baris
+static int view_off;
 
+// Posisi kursor (kolom, baris)
 static int cx, cy;
+// Warna teks sekarang
 static uint8_t attr = 0x07;
 
+// Pindahkan kursor ke posisi sekarang
 static void vga_cursor(void) {
     uint16_t pos = (uint16_t)(cy * 80 + cx);
     outb(0x3D4, 14); outb(0x3D5, (uint8_t)(pos >> 8));
     outb(0x3D4, 15); outb(0x3D5, (uint8_t)(pos & 0xFF));
 }
 
+// Simpan baris paling atas ke riwayat sebelum hilang
 static void hist_push(void) {
     for (int c = 0; c < 80; c++) hist[hist_head][c] = VGA[c];
     hist_head = (hist_head + 1) % HIST_LINES;
     if (hist_count < HIST_LINES) hist_count++;
 }
 
+// Geser layar satu baris ke atas
 static void vga_scroll(void) {
     hist_push();
     for (int i = 0; i < 80 * 24; i++) VGA[i] = VGA[i + 80];
@@ -41,6 +51,7 @@ static void vga_scroll(void) {
     cy = 24;
 }
 
+// Tulis satu karakter ke layar (termasuk enter, backspace, tab)
 static void vga_putc(char c) {
     if (c == '\n') { cx = 0; cy++; }
     else if (c == '\r') cx = 0;
@@ -52,18 +63,22 @@ static void vga_putc(char c) {
     vga_cursor();
 }
 
+// Tampilkan kursor
 static void cursor_show(void) {
     outb(0x3D4, 0x0A); outb(0x3D5, 14);
     outb(0x3D4, 0x0B); outb(0x3D5, 15);
     vga_cursor();
 }
+// Sembunyikan kursor saat melihat riwayat
 static void cursor_hide(void) { outb(0x3D4, 0x0A); outb(0x3D5, 0x20); }
 
-static const uint16_t *line_at(int i) {      /* baris ke-i dari (riwayat + layar aktif) */
+// Ambil baris ke-i dari gabungan riwayat dan layar aktif
+static const uint16_t *line_at(int i) {
     if (i < hist_count) return hist[(hist_head - hist_count + i + HIST_LINES) % HIST_LINES];
     return live[i - hist_count];
 }
 
+// Gambar jendela riwayat sesuai posisi scroll
 static void view_render(void) {
     int start = hist_count - view_off;
     for (int r = 0; r < 25; r++) {
@@ -72,13 +87,14 @@ static void view_render(void) {
     }
 }
 
+// Kembali ke layar aktif
 static void live_restore(void) {
     for (int r = 0; r < 25; r++) for (int c = 0; c < 80; c++) VGA[r * 80 + c] = live[r][c];
     view_off = 0;
     cursor_show();
 }
 
-/* Dipanggil dari keyboard IRQ (IF=0) : delta>0 naik, delta<0 turun */
+// Scroll layar: angka positif naik, negatif turun
 void console_scroll(int delta) {
     uint32_t f = irq_save();
     int target = view_off + delta;
@@ -95,6 +111,7 @@ void console_scroll(int delta) {
     irq_restore(f);
 }
 
+// Siapkan port serial: 115200 baud, 8N1
 static void serial_init(void) {
     outb(COM1 + 1, 0x00);
     outb(COM1 + 3, 0x80);
@@ -105,18 +122,22 @@ static void serial_init(void) {
     outb(COM1 + 4, 0x0B);
 }
 
+// Kirim satu karakter ke serial
 static void serial_putc(char c) {
     for (int i = 0; i < 100000; i++) if (inb(COM1 + 5) & 0x20) break;
     outb(COM1, (uint8_t)c);
 }
 
+// Mulai konsol
 void console_init(void) {
     serial_init();
     console_clear();
 }
 
+// Atur warna teks dan latar
 void console_setcolor(uint8_t fg, uint8_t bg) { attr = (uint8_t)((bg << 4) | (fg & 0x0F)); }
 
+// Bersihkan layar dan riwayat
 void console_clear(void) {
     for (int i = 0; i < 80 * 25; i++) VGA[i] = (uint16_t)(' ' | (attr << 8));
     cx = cy = 0;
@@ -126,17 +147,20 @@ void console_clear(void) {
     serial_putc(0x1B); serial_putc('['); serial_putc('H');
 }
 
+// Cetak ke layar dan serial sekaligus
 void console_putc(char c) {
     uint32_t f = irq_save();
-    if (view_off) live_restore();            /* ada output baru -> kembali ke layar aktif */
+    if (view_off) live_restore();
     vga_putc(c);
     if (c == '\n') serial_putc('\r');
     serial_putc(c);
     irq_restore(f);
 }
 
+// Cetak satu string
 void console_puts(const char *s) { while (*s) console_putc(*s++); }
 
+// Ambil input tanpa menunggu (keyboard dulu, lalu serial); -1 jika kosong
 int console_getc_nb(void) {
     int c = keyboard_getc();
     if (c >= 0) return c;
@@ -148,6 +172,7 @@ int console_getc_nb(void) {
     return -1;
 }
 
+// Tunggu sampai ada input sambil memberi giliran thread lain
 int console_getc(void) {
     for (;;) {
         int c = console_getc_nb();
