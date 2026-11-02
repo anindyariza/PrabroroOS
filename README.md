@@ -42,7 +42,7 @@ Ketik `help` di dalam OS untuk melihat daftar perintah. Perintah dikelompokkan:
     umum    help about clear echo uptime
     thread  ps sched threads trace sleep kill
     sync    race deadlock
-    memori  mem malloc free memtest
+    memori  mem memmap memslots malloc free memtest
     berkas  ls create write append cat rm stat chmod chown fstest
     user    whoami users su acltest adduser deluser rename passwd
     sistem  reboot halt
@@ -75,4 +75,4 @@ jadi hilang setelah reboot.
 - Layar tetap 80 x 25 karakter.
 - Scroll layar: PageUp, PageDown, panah atas/bawah, Home, End.
 - Proteksi memakai hak akses berkas; user mode dan kernel mode (ring 3) belum ada.
-- Kode dibuat dengan bantuan AI (Claude untuk bantuan coding, Gemini untuk membantu riset awal dalam membangun os, dan Perplexity untuk mencari jurnal internasional yang mendukung riset awal yang dilakukan sebelumnya).
+- Kode dibuat dengan bantuan AI (Claude, Anthropic).

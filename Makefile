@@ -112,3 +112,10 @@ test-kbd:
 	./$(BUILD)/kbd_test
 
 .PHONY: test-kbd
+
+# Uji tampilan boot (kmain asli + layar VGA tiruan): logo harus muat di layar 80x25
+test-boot:
+	gcc -DHOST_TEST -O1 -g -Wall -Wextra -Ikernel -o $(BUILD)/boot_test tests/boot_test.c kernel/kernel.c kernel/console.c kernel/lib.c
+	./$(BUILD)/boot_test
+
+.PHONY: test-boot

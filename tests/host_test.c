@@ -47,7 +47,17 @@ static void test_heap(void) {
     heap_get_stats(&s1);
     CHECK(s1.used == 104 + 200 + 304 && heap_check() == 0);
 
+    // peta blok: berurutan tanpa celah, jumlah ukuran = total heap
+    heap_block_t hb;
+    uint32_t sum = 0;
+    int nb = 0, nused = 0;
+    for (int i = 0; heap_block_at(i, &hb) == 0; i++) { CHECK(hb.offset == sum); sum += hb.span; nb++; nused += hb.used; }
+    CHECK(nb == 4 && nused == 3 && sum == sz);
+    CHECK(heap_block_at(0, &hb) == 0 && hb.addr == a && hb.size == 104 && hb.used);
+    CHECK(heap_block_at(4, &hb) == -1 && heap_block_at(-1, &hb) == -1);
+
     CHECK(kfree(b) == KFREE_OK);
+    CHECK(heap_block_at(1, &hb) == 0 && !hb.used && hb.size == 200);   // lubang bebas di tengah
     void *d = kmalloc(150);
     CHECK(d == b);
     CHECK(kfree(a) == KFREE_OK && kfree(c) == KFREE_OK && kfree(d) == KFREE_OK);

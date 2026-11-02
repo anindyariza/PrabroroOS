@@ -104,6 +104,7 @@ void heap_get_stats(heap_stats_t *st) {
     uint32_t f = irq_save();
     memset(st, 0, sizeof(*st));
     st->total = heap_total;
+    st->base = (uint32_t)(uintptr_t)heap_lo;
     for (block_t *b = first; b; b = b->next) {
         st->blocks++;
         st->overhead += HDR;
@@ -116,6 +117,24 @@ void heap_get_stats(heap_stats_t *st) {
     }
     st->allocs = n_allocs; st->frees = n_frees; st->failed = n_failed;
     irq_restore(f);
+}
+
+// Ambil blok ke-index (urut alamat) untuk perintah memmap
+int heap_block_at(int index, heap_block_t *out) {
+    uint32_t f = irq_save();
+    int i = 0;
+    for (block_t *b = first; b; b = b->next, i++) {
+        if (i != index) continue;
+        out->addr = (uint8_t *)b + HDR;
+        out->size = b->size;
+        out->offset = (uint32_t)((uint8_t *)b - heap_lo);
+        out->span = (uint32_t)(HDR + b->size);
+        out->used = (b->magic == MAGIC_USED);
+        irq_restore(f);
+        return 0;
+    }
+    irq_restore(f);
+    return -1;
 }
 
 // Periksa keutuhan semua blok (0 = baik)

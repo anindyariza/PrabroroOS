@@ -147,13 +147,28 @@ void console_clear(void) {
     serial_putc(0x1B); serial_putc('['); serial_putc('H');
 }
 
+// Kirim karakter ke serial; karakter blok dan garis ganda VGA (CP437) diubah ke UTF-8 agar terbaca di terminal
+static void serial_put_text(char c) {
+    static const struct { uint8_t cp; const char *utf8; } map[] = {
+        { 0xDB, "\xE2\x96\x88" }, { 0xBB, "\xE2\x95\x97" }, { 0xBA, "\xE2\x95\x91" },
+        { 0xC9, "\xE2\x95\x94" }, { 0xC8, "\xE2\x95\x9A" }, { 0xBC, "\xE2\x95\x9D" },
+        { 0xCD, "\xE2\x95\x90" },
+    };
+    for (unsigned i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if ((uint8_t)c != map[i].cp) continue;
+        for (const char *p = map[i].utf8; *p; p++) serial_putc(*p);
+        return;
+    }
+    serial_putc(c);
+}
+
 // Cetak ke layar dan serial sekaligus
 void console_putc(char c) {
     uint32_t f = irq_save();
     if (view_off) live_restore();
     vga_putc(c);
     if (c == '\n') serial_putc('\r');
-    serial_putc(c);
+    serial_put_text(c);
     irq_restore(f);
 }
 

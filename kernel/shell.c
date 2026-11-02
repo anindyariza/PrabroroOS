@@ -244,6 +244,55 @@ static void cmd_free(int argc, char **argv, const char *raw) {
     slot_ptr[id] = NULL;
 }
 
+// memmap: peta semua blok heap (alamat, ukuran, status) dan gambar sebarannya
+static void cmd_memmap(int argc, char **argv, const char *raw) {
+    (void)raw;
+    int all = argc >= 2 && strcmp(argv[1], "all") == 0;
+    heap_stats_t st;
+    heap_get_stats(&st);
+    uint32_t total = (uint32_t)st.total;
+    kprintf("Peta heap: alamat %p, total %u KB, %u blok\n", (void *)(uintptr_t)st.base, total / 1024, st.blocks);
+    kprintf("  NO  ALAMAT       UKURAN  STATUS\n");
+    char bar[65];
+    memset(bar, '.', 64);
+    bar[64] = 0;
+    heap_block_t b;
+    int n = 0, shown = 0;
+    for (int i = 0; heap_block_at(i, &b) == 0; i++) {
+        n++;
+        if (b.used) {                                    // tandai bagian bar yang dipakai blok ini
+            uint32_t c0 = (b.offset * 64u) / total, c1 = ((b.offset + b.span - 1) * 64u) / total;
+            if (c1 > 63) c1 = 63;
+            for (uint32_t c = c0; c <= c1; c++) bar[c] = '#';
+        }
+        if (all || shown < 14) {
+            kprintf("  %-3d %p %8u  %s\n", i, b.addr, b.size, b.used ? "TERPAKAI" : "BEBAS");
+            shown++;
+        }
+    }
+    if (n > shown) kprintf("  ... %d blok lain disembunyikan (ketik: memmap all)\n", n - shown);
+    kprintf("[%s]\n", bar);
+    kprintf("# terpakai   . bebas   1 karakter = %u KB\n", total / 64 / 1024);
+    kprintf("Terpakai %u blok, bebas %u blok, blok bebas terbesar %u byte\n",
+            st.blocks - st.free_blocks, st.free_blocks, (uint32_t)st.largest_free);
+}
+
+// memslots: daftar slot hasil malloc manual (alamat dan ukuran)
+static void cmd_memslots(int argc, char **argv, const char *raw) {
+    (void)argc; (void)argv; (void)raw;
+    int used = 0;
+    uint32_t sum = 0;
+    kprintf("SLOT  ALAMAT     UKURAN\n");
+    for (int i = 0; i < SLOTS; i++) {
+        if (!slot_ptr[i]) continue;
+        kprintf("%-5d %p %u\n", i, slot_ptr[i], slot_size[i]);
+        used++;
+        sum += slot_size[i];
+    }
+    if (!used) kprintf("(semua slot kosong; gunakan: malloc <byte>)\n");
+    kprintf("%d dari %d slot terpakai, total %u byte\n", used, SLOTS, sum);
+}
+
 // memtest: uji alokator sampai kehabisan memori
 static void cmd_memtest(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_memtest(); }
 
@@ -478,6 +527,8 @@ static const cmd_t cmds[] = {
     { "race", "sync", "race [none|mutex|sem] [n] demo race condition", 0, cmd_race },
     { "deadlock", "sync", "deadlock [fix] demo deadlock & solusi", 0, cmd_deadlock },
     { "mem", "memori", "statistik heap", 0, cmd_mem },
+    { "memmap", "memori", "memmap [all] peta blok heap", 0, cmd_memmap },
+    { "memslots", "memori", "memslots daftar slot hasil malloc", 0, cmd_memslots },
     { "malloc", "memori", "malloc <byte> alokasi memori", 0, cmd_malloc },
     { "free", "memori", "free <slot> bebaskan memori", 0, cmd_free },
     { "memtest", "memori", "uji alokator + Out of Memory", 0, cmd_memtest },

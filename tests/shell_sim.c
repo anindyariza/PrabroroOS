@@ -78,7 +78,16 @@ static const char *script =
     "su root\n"
     "root123\n"
     "acltest\n"
-    "users\n";
+    "users\n"
+    "malloc 1000\n"
+    "malloc 5000\n"
+    "memslots\n"
+    "memmap\n"
+    "free 0\n"
+    "memmap\n"
+    "memslots\n"
+    "malloc 99999999\n"
+    "help memori\n";
 static int pos;
 // Input shell diambil dari skrip, bukan keyboard
 int console_getc(void) {
