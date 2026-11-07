@@ -72,7 +72,7 @@ jadi hilang setelah reboot.
 
 ## Catatan
 
-- Layar 80 x 25 karakter.
+- Layar tetap 80 x 25 karakter.
 - Scroll layar: PageUp, PageDown, panah atas/bawah, Home, End.
 - Proteksi memakai hak akses berkas; user mode dan kernel mode (ring 3) belum ada.
-- Kode dibuat dengan bantuan AI (Calude dan Chatgpt untuk bantuan coding, Gemini dan Perplexity untuk bantuan riset mengenai pembangunan mini os, arsitektur komputer, dan pemilihan bahasa).
+- Kode dibuat dengan bantuan AI (Claude, Anthropic).

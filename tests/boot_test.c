@@ -51,10 +51,16 @@ void shell_run(void) {
         for (int c = 0; c <= end; c++) fputs(cp437((uint8_t)(host_vga[r * 80 + c] & 0xFF), tmp), stdout);
         putchar('\n');
     }
+    // Periksa isi layar: hanya logo dan subtitle, tanpa baris [ OK ]
+    char all[80 * 25 + 1];
+    for (int i = 0; i < 80 * 25; i++) all[i] = (char)(host_vga[i] & 0xFF);
+    all[80 * 25] = 0;
+    int bad = strstr(all, "[ OK ]") != NULL || strstr(all, "Kelompok A5 SO") == NULL;
+    printf("%s\n", bad ? "UJI GAGAL: layar boot tidak sesuai" : "UJI LULUS: logo dan subtitle ada, tanpa baris [ OK ]");
     FILE *f = fopen("/tmp/screen.dat", "w");           // isi mentah (karakter + warna) untuk digambar
     fwrite(host_vga, sizeof(host_vga), 1, f);
     fclose(f);
-    exit(0);
+    exit(bad);
 }
 
 void kmain(void);

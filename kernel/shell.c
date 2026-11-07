@@ -562,7 +562,7 @@ static const cmd_t *get_cmds(void) { return cmds; }
 void shell_run(void) {
     char line[LINE_MAX], raw[LINE_MAX];
     char *argv[MAX_ARGS];
-    kprintf("Ketik 'help' untuk daftar perintah.\n\n");
+    kprintf("Ketik 'help' untuk melihat daftar perintah dan rincian fitur.\n\n");
     for (;;) {
         thread_reap();
         int uid = auth_uid();
