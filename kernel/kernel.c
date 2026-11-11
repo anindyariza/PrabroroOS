@@ -65,17 +65,9 @@ void kmain(void) {
     irq_install(0, timer_irq);
     pit_init(TIMER_HZ);
     keyboard_init();
-    // Siapkan berkas dan pengguna, lalu buat dua berkas awal
+    // Siapkan sistem berkas (kosong saat boot) dan daftar pengguna
     vfs_init();
     auth_init();
-    vfs_create("readme.txt", 0);
-    {
-        const char *t = "Selamat datang di PrabroroOS!\nCoba: help, threads, race, deadlock, memtest, fstest, acltest\n";
-        vfs_write("readme.txt", t, (uint32_t)strlen(t), 0, 0);
-        vfs_create("secret.txt", 0);
-        vfs_write("secret.txt", "hanya root yang boleh membaca ini\n", 34, 0, 0);
-        vfs_chmod("secret.txt", 60, 0);
-    }
     // Izinkan interupsi, lalu masuk ke shell
     cpu_sti();
     shell_run();
