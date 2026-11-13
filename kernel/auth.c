@@ -157,9 +157,9 @@ const char *auth_strerror(int e) {
     case AUTH_OK:     return "OK";
     case AUTH_EEXIST: return "nama pengguna sudah dipakai";
     case AUTH_ENOENT: return "pengguna tidak ditemukan";
-    case AUTH_EINVAL: return "nama/password tidak valid (nama: huruf, angka, _ atau -, maks 15; password 1-31 karakter)";
+    case AUTH_EINVAL: return "nama/password tidak valid\n  (nama: huruf, angka, _ atau -, maks 15; password 1-31 karakter)";
     case AUTH_EFULL:  return "daftar pengguna penuh (maks 8)";
-    case AUTH_EPERM:  return "dilindungi: root dan pengguna yang sedang aktif tidak boleh diubah/dihapus";
+    case AUTH_EPERM:  return "dilindungi\n  (root dan pengguna yang sedang aktif tidak boleh diubah/dihapus)";
     default:          return "kesalahan tidak dikenal";
     }
 }

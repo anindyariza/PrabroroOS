@@ -78,7 +78,7 @@ void sim_main(void) {
     thread_reap(); heap_get_stats(&h1);
     kprintf("dibuat=%d selesai=%d heap used %u -> %u : %s\n", created, done_count, (uint32_t)h0.used, (uint32_t)h1.used,
             (created == 120 && done_count == 120 && h0.used == h1.used) ? "PASS" : "FAIL");
-    kprintf("##### AKHIR\n"); ps_print(); mem_print();
+    kprintf("##### AKHIR\n"); ps_print(0); mem_print();
     kprintf("switch=%u ticks=%u\n", sched_switches(), get_ticks());
     sys(1, 0, 0, 0, 0);
 }

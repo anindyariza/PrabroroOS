@@ -1,4 +1,9 @@
 /* boot.S - bootloader 512 byte: muat kernel dari disk, masuk mode 32-bit, lompat ke kernel */
+/* Ada dua cara membaca disk lewat BIOS:
+   - Disk keras / SATA / USB / virtio (DL >= 0x80): LBA, INT 13h AH=42h.
+   - Disket (DL < 0x80): CHS, INT 13h AH=02h. BIOS disket tidak punya AH=42h, jadi tanpa
+     jalur ini image gagal dimuat saat dipasang sebagai floppy (VirtualBox, VMware, qemu -fda).
+     Geometri disket 1,44 MB: 18 sektor per track, 2 kepala (sama dengan image dari Makefile). */
 .intel_syntax noprefix
 .code16
 .global _start
@@ -21,16 +26,20 @@ _start:
     mov word ptr [remaining], KSECTORS
     mov dword ptr [dap_lba], 1
     mov word ptr [dest_seg], 0x1000
-/* Baca maksimal 32 sektor per putaran lewat BIOS INT 13h */
+    /* Jatah percobaan ulang untuk disket (total selama pemuatan) */
+    mov byte ptr [tries], 8
+/* Muat kernel potong demi potong sampai habis */
 .Lload:
     mov cx, word ptr [remaining]
     test cx, cx
     jz .Ldone
+    cmp byte ptr [boot_drive], 0x80
+    jb .Lchs
+    /* LBA: baca maksimal 32 sektor per putaran lewat INT 13h AH=42h */
     cmp cx, 32
     jbe 1f
     mov cx, 32
 1:  mov word ptr [dap_count], cx
-    mov word ptr [dap_off], 0
     mov ax, word ptr [dest_seg]
     mov word ptr [dap_seg], ax
     mov dl, byte ptr [boot_drive]
@@ -38,6 +47,8 @@ _start:
     mov si, offset dap
     int 0x13
     jc .Lerror
+/* Satu potongan terbaca: kurangi sisa, majukan nomor sektor dan alamat tujuan */
+.Lnext:
     mov cx, word ptr [dap_count]
     sub word ptr [remaining], cx
     movzx eax, cx
@@ -46,6 +57,45 @@ _start:
     shl cx, 5
     add word ptr [dest_seg], cx
     jmp .Lload
+
+/* CHS: satu potongan tidak boleh melewati ujung track, sisa kernel, maupun batas DMA 64 KB */
+.Lchs:
+    mov ax, word ptr [dap_lba]
+    mov bl, 18
+    div bl                      /* AL = nomor track, AH = sektor dalam track (mulai 0) */
+    mov cl, ah
+    inc cl                      /* CL = nomor sektor (mulai 1) */
+    mov dh, al
+    and dh, 1                   /* DH = kepala */
+    shr al, 1
+    mov ch, al                  /* CH = silinder */
+    mov al, 19
+    sub al, cl
+    xor ah, ah                  /* AX = sisa sektor di track ini */
+    mov bx, word ptr [dest_seg]
+    and bx, 0x0FFF
+    neg bx
+    add bx, 0x1000
+    shr bx, 5                   /* BX = sektor yang masih muat sebelum batas 64 KB */
+    cmp ax, bx
+    jbe 1f
+    mov ax, bx
+1:  cmp ax, word ptr [remaining]
+    jbe 2f
+    mov ax, word ptr [remaining]
+2:  mov word ptr [dap_count], ax
+    mov dl, byte ptr [boot_drive]
+    xor bx, bx
+    mov es, word ptr [dest_seg]
+    mov ah, 0x02                /* AL = jumlah sektor, ES:BX = alamat tujuan */
+    int 0x13
+    jnc .Lnext
+    xor ax, ax                  /* gagal: reset pengendali disk lalu coba lagi */
+    mov dl, byte ptr [boot_drive]
+    int 0x13
+    dec byte ptr [tries]
+    jnz .Lchs
+    jmp .Lerror
 
 .Ldone:
     mov si, offset msg_ok
@@ -102,6 +152,7 @@ pm_entry:
 .code16
 /* Variabel dan paket perintah baca disk (DAP) untuk INT 13h */
 boot_drive: .byte 0
+tries:      .byte 0
 remaining:  .word 0
 dest_seg:   .word 0
 .align 4

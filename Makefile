@@ -64,14 +64,18 @@ run: $(IMG)
 run-serial: $(IMG)
 	$(QEMU) -drive format=raw,file=$(IMG) -m 64 -nographic
 
+# Jalankan di QEMU sebagai disket (jalur boot CHS)
+run-floppy: $(IMG)
+	$(QEMU) -fda $(IMG) -m 64 -serial stdio
+
 # Hapus hasil build
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all run run-serial clean
+.PHONY: all run run-serial run-floppy clean
 
 # Uji unit di komputer: heap, VFS, izin, printf
-test:
+test: | $(BUILD)
 	gcc -DHOST_TEST -O1 -g -Wall -Wextra -Ikernel -o $(BUILD)/host_test tests/host_test.c \
 	    kernel/heap.c kernel/ramfs.c kernel/vfs.c kernel/auth.c kernel/lib.c
 	./$(BUILD)/host_test
@@ -79,7 +83,7 @@ test:
 .PHONY: test
 
 # Jalankan scheduler dan demo asli sebagai program Linux 32-bit
-sim:
+sim: | $(BUILD)
 	$(CC) -m32 -static -nostdlib -ffreestanding -fno-pie -no-pie -O2 -march=i586 -fno-builtin \
 	  -fno-stack-protector -fcf-protection=none -fno-tree-loop-distribute-patterns \
 	  -DSIM_USER -DSTACK_SIZE=65536 -Ikernel -o $(BUILD)/sim tests/sim.c kernel/thread.c kernel/sync.c \
@@ -89,14 +93,14 @@ sim:
 .PHONY: sim
 
 # Uji scroll layar
-test-console:
+test-console: | $(BUILD)
 	gcc -DHOST_TEST -O1 -g -Wall -Wextra -fsanitize=address,undefined -Ikernel -o $(BUILD)/console_test tests/console_test.c kernel/console.c
 	./$(BUILD)/console_test
 
 .PHONY: test-console
 
 # Uji shell dengan input otomatis
-test-shell:
+test-shell: | $(BUILD)
 	$(CC) -m32 -static -nostdlib -ffreestanding -fno-pie -no-pie -O2 -march=i586 -fno-builtin \
 	  -fno-stack-protector -fcf-protection=none -fno-tree-loop-distribute-patterns \
 	  -DSIM_USER -DSTACK_SIZE=65536 -Ikernel -o $(BUILD)/shell_sim tests/shell_sim.c kernel/shell.c \
@@ -107,15 +111,21 @@ test-shell:
 .PHONY: test-shell
 
 # Uji tombol PageUp, PageDown, dan panah
-test-kbd:
+test-kbd: | $(BUILD)
 	gcc -DHOST_TEST -Wall -Wextra -Ikernel -o $(BUILD)/kbd_test tests/kbd_test.c
 	./$(BUILD)/kbd_test
 
 .PHONY: test-kbd
 
 # Uji tampilan boot (kmain asli + layar VGA tiruan): logo harus muat di layar 80x25
-test-boot:
+test-boot: | $(BUILD)
 	gcc -DHOST_TEST -O1 -g -Wall -Wextra -Ikernel -o $(BUILD)/boot_test tests/boot_test.c kernel/kernel.c kernel/console.c kernel/lib.c
 	./$(BUILD)/boot_test
 
 .PHONY: test-boot
+
+# Uji bootloader di QEMU: jalur disket (CHS) dan disk keras (LBA), isi memori dibandingkan byte demi byte
+test-bootloader: $(IMG)
+	python3 tests/bootloader_test.py
+
+.PHONY: test-bootloader

@@ -31,7 +31,8 @@ typedef struct thread {
     wait_t    wait_kind;
     void     *wait_obj;
     uint32_t  wake_tick;
-    struct thread *qnext;
+    struct thread *qnext;       // tautan khusus antrean READY scheduler
+    struct thread *wqnext;      // tautan khusus antrean tunggu mutex/semaphore
 } thread_t;
 
 // Fungsi thread dan penjadwal

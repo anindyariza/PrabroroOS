@@ -26,8 +26,17 @@ static uint32_t n_allocs, n_frees, n_failed;
 
 // Awali heap sebagai satu blok bebas besar
 void heap_init(void *base, size_t size) {
-    uintptr_t b = ALIGN8((uintptr_t)base);
-    size -= (size_t)(b - (uintptr_t)base);
+    uintptr_t raw = (uintptr_t)base;
+    uintptr_t b = ALIGN8(raw);
+    size_t skip = (size_t)(b - raw);
+    if (!base || size <= skip + HDR) {
+        first = NULL;
+        heap_total = 0;
+        heap_lo = heap_hi = NULL;
+        n_allocs = n_frees = n_failed = 0;
+        return;
+    }
+    size -= skip;
     size &= ~(size_t)7;
     first = (block_t *)b;
     first->magic = MAGIC_FREE;
@@ -39,11 +48,18 @@ void heap_init(void *base, size_t size) {
     n_allocs = n_frees = n_failed = 0;
 }
 
-// Alokasi: cari blok bebas pertama yang cukup; NULL jika memori habis
+// Alokasi: cari blok bebas pertama yang cukup; NULL jika memori habis.
+// Pada kernel satu CPU, irq_save membuat perubahan linked-list heap atomik
+// terhadap preemption timer; proteksi ini menjaga metadata allocator, bukan
+// menggantikan mutex untuk data payload yang dibagi antarthread.
 void *kmalloc(size_t size) {
     if (size == 0) return NULL;
     uint32_t f = irq_save();
-    if (size > heap_total) { n_failed++; irq_restore(f); return NULL; }
+    if (!first || size > heap_total || size > (size_t)-8) {
+        n_failed++;
+        irq_restore(f);
+        return NULL;
+    }
     size = ALIGN8(size);
     for (block_t *b = first; b; b = b->next) {
         if (b->magic != MAGIC_FREE && b->magic != MAGIC_USED) { n_failed++; irq_restore(f); return NULL; }
@@ -69,13 +85,24 @@ void *kmalloc(size_t size) {
     return NULL;
 }
 
-// Bebaskan blok; tolak pointer tidak valid dan double free
+// Bebaskan blok; tolak pointer tidak valid dan double free.
+// Seluruh pencarian dan perubahan metadata tetap berada di critical section.
 int kfree(void *ptr) {
-    if (!ptr) return KFREE_INVALID;
+    if (!ptr || !first || !heap_lo || !heap_hi) return KFREE_INVALID;
     uint8_t *p = ptr;
     if (p < heap_lo + HDR || p >= heap_hi || ((uintptr_t)p & 7)) return KFREE_INVALID;
     uint32_t f = irq_save();
-    block_t *b = (block_t *)(p - HDR);
+    /* Jangan menafsirkan byte payload sebagai header. Pointer harus tepat
+       menunjuk awal payload dari salah satu blok yang dikenal allocator. */
+    block_t *b = NULL;
+    for (block_t *cur = first; cur; cur = cur->next) {
+        if ((uint8_t *)cur + HDR == p) { b = cur; break; }
+        if (cur->magic != MAGIC_USED && cur->magic != MAGIC_FREE) {
+            irq_restore(f);
+            return KFREE_INVALID;
+        }
+    }
+    if (!b) { irq_restore(f); return KFREE_INVALID; }
     if (b->magic == MAGIC_FREE) { irq_restore(f); return KFREE_DOUBLE; }
     if (b->magic != MAGIC_USED) { irq_restore(f); return KFREE_INVALID; }
     b->magic = MAGIC_FREE;
@@ -139,11 +166,40 @@ int heap_block_at(int index, heap_block_t *out) {
 
 // Periksa keutuhan semua blok (0 = baik)
 int heap_check(void) {
-    size_t sum = 0;
-    for (block_t *b = first; b; b = b->next) {
-        if (b->magic != MAGIC_USED && b->magic != MAGIC_FREE) return -1;
-        if (b->next && (uint8_t *)b + HDR + b->size != (uint8_t *)b->next) return -2;
-        sum += HDR + b->size;
+    uint32_t f = irq_save();
+    if (!first) {
+        int result = heap_total == 0 ? 0 : -3;
+        irq_restore(f);
+        return result;
     }
-    return sum == heap_total ? 0 : -3;
+    size_t sum = 0;
+    block_t *prev = NULL;
+    for (block_t *b = first; b; b = b->next) {
+        uintptr_t addr = (uintptr_t)b;
+        if (addr < (uintptr_t)heap_lo || addr + HDR > (uintptr_t)heap_hi || (addr & 7)) {
+            irq_restore(f);
+            return -4;
+        }
+        if (b->magic != MAGIC_USED && b->magic != MAGIC_FREE) {
+            irq_restore(f);
+            return -1;
+        }
+        if (b->prev != prev || (size_t)(heap_hi - (uint8_t *)b) < HDR + b->size) {
+            irq_restore(f);
+            return -5;
+        }
+        if (b->next && (uint8_t *)b + HDR + b->size != (uint8_t *)b->next) {
+            irq_restore(f);
+            return -2;
+        }
+        sum += HDR + b->size;
+        if (sum > heap_total) {
+            irq_restore(f);
+            return -3;
+        }
+        prev = b;
+    }
+    int result = sum == heap_total ? 0 : -3;
+    irq_restore(f);
+    return result;
 }

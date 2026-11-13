@@ -44,6 +44,8 @@ static const char *script =
     "su dina\n"
     "whoami\n"
     "write f.txt hi\n"
+    "create laporan.pdf\n"
+    "write gambar.png data\n"
     "adduser xx yy\n"
     "passwd teddy\n"
     "passwd\n"

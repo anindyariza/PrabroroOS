@@ -28,6 +28,8 @@ static int view_off;
 static int cx, cy;
 // Warna teks sekarang
 static uint8_t attr = 0x07;
+// 1 jika kursor baru saja turun ke baris berikutnya karena teks mencapai kolom 80
+static int wrapped;
 
 // Pindahkan kursor ke posisi sekarang
 static void vga_cursor(void) {
@@ -53,12 +55,20 @@ static void vga_scroll(void) {
 
 // Tulis satu karakter ke layar (termasuk enter, backspace, tab)
 static void vga_putc(char c) {
-    if (c == '\n') { cx = 0; cy++; }
+    /* Setelah auto-wrap kursor sudah di awal baris berikutnya, jadi Enter di titik itu
+       tidak boleh turun lagi (kalau tidak, muncul baris kosong palsu di baris selebar 80 kolom). */
+    int after_wrap = wrapped;
+    wrapped = 0;
+    if (c == '\n') { cx = 0; if (!after_wrap) cy++; }
     else if (c == '\r') cx = 0;
-    else if (c == '\b') { if (cx > 0) cx--; }
+    else if (c == '\b') {
+        /* Backspace harus dapat kembali ke baris sebelumnya setelah auto-wrap. */
+        if (cx > 0) cx--;
+        else if (cy > 0) { cy--; cx = 79; }
+    }
     else if (c == '\t') cx = (cx + 8) & ~7;
     else { VGA[cy * 80 + cx] = (uint16_t)((uint8_t)c | (attr << 8)); cx++; }
-    if (cx >= 80) { cx = 0; cy++; }
+    if (cx >= 80) { cx = 0; cy++; wrapped = 1; }
     if (cy >= 25) vga_scroll();
     vga_cursor();
 }
@@ -140,7 +150,7 @@ void console_setcolor(uint8_t fg, uint8_t bg) { attr = (uint8_t)((bg << 4) | (fg
 // Bersihkan layar dan riwayat
 void console_clear(void) {
     for (int i = 0; i < 80 * 25; i++) VGA[i] = (uint16_t)(' ' | (attr << 8));
-    cx = cy = 0;
+    cx = cy = 0; wrapped = 0;
     view_off = 0; hist_count = 0; hist_head = 0;
     cursor_show();
     serial_putc(0x1B); serial_putc('['); serial_putc('2'); serial_putc('J');

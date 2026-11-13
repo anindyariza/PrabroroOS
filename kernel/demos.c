@@ -7,26 +7,66 @@
 #include "auth.h"
 #include "lib.h"
 #include "console.h"
+#include "arch.h"
 
-// Tabel thread (perintah ps)
-void ps_print(void) {
-    kprintf("TID NAMA       STATUS      CPU(ms)  MENUNGGU\n");
+// Tabel thread (perintah ps). Ini adalah snapshot saat ini, bukan riwayat trace.
+void ps_print(int include_unused) {
+    uint32_t flags = irq_save();
+    kprintf("Snapshot thread @ tick %u | trace %s\n", get_ticks(),
+            sched_get_trace() ? "ON" : "OFF");
+    kprintf("SLOT TID  NAMA         STATUS      AKTIF CPU(ms)  MENUNGGU / SUMBER DAYA\n");
     for (int i = 0; i < MAX_THREADS; i++) {
         thread_t *t = thread_at(i);
-        if (t->state == TS_UNUSED) continue;
-        kprintf("%-3d %-10s %-11s %-8u ", t->tid, t->name, tstate_name(t->state), t->cpu_ticks);
+        if (t->state == TS_UNUSED && !include_unused) continue;
+        const char *active = t->state == TS_UNUSED ? "OFF" :
+                             t->state == TS_TERMINATED ? "OFF" : "ON";
+        if (t->state == TS_UNUSED) {
+            kprintf("%-4d %-4s %-12s %-11s %-5s %-8s %s\n",
+                    i, "-", "-", tstate_name(t->state), active, "-", "slot kosong");
+            continue;
+        }
+        kprintf("%-4d %-4d %-12s %-11s %-5s %-8u ",
+                i, t->tid, t->name, tstate_name(t->state), active, t->cpu_ticks);
         if (t->state == TS_WAITING) {
             switch (t->wait_kind) {
-            case WAIT_SLEEP: kprintf("tidur sampai tick %u", t->wake_tick); break;
-            case WAIT_JOIN:  kprintf("join T%d", ((thread_t *)t->wait_obj)->tid); break;
-            case WAIT_MUTEX: { mutex_t *m = t->wait_obj;
-                               kprintf("mutex '%s' (dipegang T%d)", m->name, m->owner ? m->owner->tid : -1); break; }
-            case WAIT_SEM:   kprintf("semaphore '%s'", ((semaphore_t *)t->wait_obj)->name); break;
-            default: break;
+            case WAIT_SLEEP:
+                kprintf("sleep sampai tick %u", t->wake_tick);
+                break;
+            case WAIT_JOIN: {
+                thread_t *target = (thread_t *)t->wait_obj;
+                kprintf("join T%d", target ? target->tid : -1);
+                break;
             }
+            case WAIT_MUTEX: {
+                mutex_t *m = (mutex_t *)t->wait_obj;
+                if (m) kprintf("mutex '%s' (owner T%d)", m->name,
+                               m->owner ? m->owner->tid : -1);
+                else kprintf("mutex (objek tidak valid)");
+                break;
+            }
+            case WAIT_SEM: {
+                semaphore_t *sem = (semaphore_t *)t->wait_obj;
+                if (sem) kprintf("semaphore '%s' (count=%d)", sem->name, sem->count);
+                else kprintf("semaphore (objek tidak valid)");
+                break;
+            }
+            default:
+                kprintf("menunggu (alasan tidak diketahui)");
+                break;
+            }
+        } else if (t->state == TS_TERMINATED) {
+            kprintf("exit=%d, stack %s", t->exit_code,
+                    t->stack ? "belum bebas" : "bebas");
+        } else if (t->state == TS_READY) {
+            kprintf("siap di antrean scheduler");
+        } else if (t->state == TS_RUNNING) {
+            kprintf("sedang memakai CPU");
+        } else {
+            kprintf("belum dijadwalkan");
         }
         kprintf("\n");
     }
+    irq_restore(flags);
 }
 
 // Statistik heap (perintah mem)
@@ -43,15 +83,17 @@ void mem_print(void) {
             s.allocs, s.frees, s.failed, heap_check() == 0 ? "OK" : "RUSAK");
 }
 
-// Thread A: mencetak lalu tidur (contoh status WAITING)
+// Worker thread untuk uji lifecycle scheduler.
+static volatile int worker_a_finished;
+static volatile uint32_t worker_b_primes;
 static void worker_a(void *arg) {
     (void)arg;
     for (int i = 1; i <= 3; i++) {
         kprintf("  [A] iterasi %d, tidur 80 ms (WAITING)\n", i);
         thread_sleep(80);
     }
+    worker_a_finished++;
 }
-// Thread B: menghitung bilangan prima (contoh status RUNNING)
 static void worker_b(void *arg) {
     (void)arg;
     uint32_t count = 0;
@@ -60,72 +102,217 @@ static void worker_b(void *arg) {
         for (uint32_t d = 2; d * d <= n; d++) if (n % d == 0) { p = 0; break; }
         count += (uint32_t)p;
     }
+    worker_b_primes = count;
     kprintf("  [B] komputasi selesai: ada %u bilangan prima < 30000\n", count);
 }
 
-// Demo dua thread dengan trace perubahan status
-void demo_threads(void) {
-    kprintf("== Demo thread & perubahan status (trace aktif) ==\n");
+// Uji lifecycle: buat, jalankan, sleep, join, dan pastikan TERMINATED.
+int demo_threads(void) {
+    kprintf("== Uji thread & scheduler (trace aktif) ==\n");
     int old = sched_get_trace();
+    worker_a_finished = 0;
+    worker_b_primes = 0;
     sched_set_trace(1);
     thread_t *a = thread_create("worker-A", worker_a, NULL);
     thread_t *b = thread_create("worker-B", worker_b, NULL);
-    if (!a || !b) { sched_set_trace(old); kprintf("Gagal membuat thread\n"); return; }
+    if (!a || !b) {
+        if (a) thread_join(a);
+        if (b) thread_join(b);
+        sched_set_trace(old);
+        thread_reap();
+        kprintf("Gagal membuat thread\n");
+        return 0;
+    }
     thread_join(a);
     thread_join(b);
+    int ok = a->state == TS_TERMINATED && b->state == TS_TERMINATED &&
+             worker_a_finished == 1 && worker_b_primes == 3245;
     sched_set_trace(old);
-    kprintf("== Selesai. Status akhir: ==\n");
-    ps_print();
+    thread_reap();
+    kprintf("== Hasil uji thread: %s ==\n", ok ? "PASS" : "FAIL");
+    ps_print(0);
+    return ok;
 }
 
-// Variabel bersama untuk demo race condition
-static volatile int shared_counter;
+// Area ini sengaja dialokasikan dari heap: yang disinkronkan adalah data nyata
+// di memori bersama, bukan hanya variabel global atau pesan demo.
+static volatile int *shared_counter;
 static mutex_t race_mutex;
 static semaphore_t race_sem;
 static int race_mode, race_iters;
 
-// Naikkan counter: baca, tunda sebentar, tulis (celah ini memicu race)
 static void race_worker(void *arg) {
     (void)arg;
     for (int i = 0; i < race_iters; i++) {
         if (race_mode == 1) mutex_lock(&race_mutex);
         else if (race_mode == 2) sem_wait(&race_sem);
-        int tmp = shared_counter;
+
+        int tmp = *shared_counter;
+        /* Yield di tengah read-modify-write membuat race tanpa lock dapat
+           direproduksi; pada mode terkunci, yield dilakukan setelah unlock. */
+        if (race_mode == 0) thread_yield();
         for (volatile int d = 0; d < 6; d++) { }
-        shared_counter = tmp + 1;
+        *shared_counter = tmp + 1;
+
         if (race_mode == 1) mutex_unlock(&race_mutex);
         else if (race_mode == 2) sem_post(&race_sem);
+        if (race_mode != 0) thread_yield();
     }
 }
 
-// Jalankan dua thread lalu bandingkan hasilnya dengan angka seharusnya
-void demo_race(int mode, int iters) {
+// Jalankan dua thread pada satu integer shared-memory yang berasal dari heap.
+// mode 0 harus menunjukkan lost update; mode 1/2 harus menghasilkan nilai tepat.
+int demo_race(int mode, int iters) {
     static const char *mname[] = { "TANPA sinkronisasi", "DENGAN mutex", "DENGAN semaphore (biner)" };
+    if (mode < 0 || mode > 2) return 0;
     if (iters < 1) iters = 1;
-    shared_counter = 0;
+    if (iters > 50000) iters = 50000;
+
+    heap_stats_t before, during;
+    heap_get_stats(&before);
+    shared_counter = (volatile int *)kmalloc(sizeof(int));
+    if (!shared_counter) {
+        kprintf("Gagal mengalokasikan shared memory untuk race test\n");
+        return 0;
+    }
+    *shared_counter = 0;
     race_mode = mode;
     race_iters = iters;
     mutex_init(&race_mutex, "counter_lock");
     sem_init(&race_sem, "counter_sem", 1);
+
     kprintf("== Race test: %s ==\n", mname[mode]);
-    kprintf("2 thread x %d kenaikan pada shared counter (read-modify-write)\n", iters);
+    kprintf("Shared memory: %p (%u byte dari heap), 2 thread x %d kenaikan\n",
+            (void *)shared_counter, (uint32_t)sizeof(int), iters);
+    heap_get_stats(&during);
+    kprintf("Heap terpakai: %u -> %u byte\n", (uint32_t)before.used, (uint32_t)during.used);
+
     uint32_t sw0 = sched_switches(), t0 = get_ticks();
     thread_t *a = thread_create("racer-1", race_worker, NULL);
     thread_t *b = thread_create("racer-2", race_worker, NULL);
-    if (!a || !b) { kprintf("Gagal membuat thread\n"); return; }
+    if (!a || !b) {
+        if (a) thread_join(a);
+        if (b) thread_join(b);
+        thread_reap();
+        kfree((void *)shared_counter);
+        shared_counter = NULL;
+        kprintf("Gagal membuat thread race test\n");
+        return 0;
+    }
     thread_join(a);
     thread_join(b);
-    int expected = 2 * iters, actual = shared_counter;
+    int expected = 2 * iters;
+    int actual = *shared_counter;
+    int passed = mode == 0 ? actual < expected : actual == expected;
     kprintf("  Waktu       : %u ms, context switch: %u\n", get_ticks() - t0, sched_switches() - sw0);
     kprintf("  Diharapkan  : %d\n  Hasil aktual: %d\n", expected, actual);
-    if (actual == expected) kprintf("  => KONSISTEN (tidak ada update yang hilang)\n");
-    else kprintf("  => RACE CONDITION! %d update hilang\n", expected - actual);
+    if (mode == 0) {
+        kprintf("  => %s (%d update hilang)\n", passed ? "RACE TERBUKTI" : "RACE TIDAK TERAMATI",
+                expected - actual);
+    } else {
+        kprintf("  => %s (sinkronisasi %s)\n", passed ? "PASS" : "FAIL", mname[mode]);
+    }
+
+    thread_reap();
+    kfree((void *)shared_counter);
+    shared_counter = NULL;
+    heap_get_stats(&during);
+    kprintf("Heap sesudah free shared memory: %u byte (awal %u byte)\n",
+            (uint32_t)during.used, (uint32_t)before.used);
+    return passed && heap_check() == 0;
 }
 
-// Dua mutex untuk demo deadlock
-static mutex_t dl_m1, dl_m2;
+static mutex_t exit_test_mutex;
+static volatile int exit_test_recovered;
+static void exit_test_owner(void *arg) {
+    (void)arg;
+    mutex_lock(&exit_test_mutex);
+    kprintf("  [exit-test] owner memegang mutex lalu keluar tanpa unlock\n");
+    thread_yield(); /* Pastikan waiter sempat masuk WAITING pada mutex ini. */
+}
+static void exit_test_waiter(void *arg) {
+    (void)arg;
+    mutex_lock(&exit_test_mutex);
+    exit_test_recovered = 1;
+    mutex_unlock(&exit_test_mutex);
+}
+static int demo_exit_mutex_test(void) {
+    mutex_init(&exit_test_mutex, "exit_cleanup");
+    exit_test_recovered = 0;
+    thread_t *owner = thread_create("exit-owner", exit_test_owner, NULL);
+    thread_t *waiter = thread_create("exit-waiter", exit_test_waiter, NULL);
+    if (!owner || !waiter) {
+        if (owner) thread_join(owner);
+        if (waiter) thread_join(waiter);
+        thread_reap();
+        return 0;
+    }
+    thread_join(owner);
+    thread_join(waiter);
+    int ok = exit_test_recovered && owner->state == TS_TERMINATED &&
+             waiter->state == TS_TERMINATED && !exit_test_mutex.locked;
+    thread_reap();
+    kprintf("  [exit-test] mutex otomatis dilepas saat thread exit: %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
 
-// Thread A: M1 lalu M2. Thread B: M2 lalu M1 (deadlock), atau sama urutan (aman)
+int demo_sync_test(void) {
+    kprintf("== Uji sinkronisasi otomatis: race, mutex, semaphore, cleanup exit ==\n");
+    int no_lock = demo_race(0, 1000);
+    int mutex_ok = demo_race(1, 5000);
+    int sem_ok = demo_race(2, 5000);
+    int exit_ok = demo_exit_mutex_test();
+    int ok = no_lock && mutex_ok && sem_ok && exit_ok;
+    kprintf("HASIL SYNCTEST: %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// Dua mutex melindungi dua objek shared-memory yang benar-benar dialokasikan.
+static mutex_t dl_m1, dl_m2;
+typedef struct {
+    volatile uint32_t writes;
+    char last_writer[8];
+    uint8_t payload[32];
+} dl_mem_cell_t;
+static dl_mem_cell_t *dl_cell[2];
+
+static int dl_memory_begin(void) {
+    dl_cell[0] = (dl_mem_cell_t *)kmalloc(sizeof(dl_mem_cell_t));
+    dl_cell[1] = (dl_mem_cell_t *)kmalloc(sizeof(dl_mem_cell_t));
+    if (!dl_cell[0] || !dl_cell[1]) {
+        if (dl_cell[0]) kfree(dl_cell[0]);
+        if (dl_cell[1]) kfree(dl_cell[1]);
+        dl_cell[0] = dl_cell[1] = NULL;
+        kprintf("Gagal mengalokasikan dua objek shared-memory deadlock\n");
+        return 0;
+    }
+    memset(dl_cell[0], 0, sizeof(*dl_cell[0]));
+    memset(dl_cell[1], 0, sizeof(*dl_cell[1]));
+    kprintf("[MEM] M1 melindungi objek %p, M2 melindungi objek %p\n",
+            (void *)dl_cell[0], (void *)dl_cell[1]);
+    mem_print();
+    return 1;
+}
+static void dl_memory_touch(mutex_t *m, const char *writer) {
+    int i = (m == &dl_m1) ? 0 : 1;
+    dl_cell[i]->writes++;
+    strncpy(dl_cell[i]->last_writer, writer, sizeof(dl_cell[i]->last_writer) - 1);
+    memset(dl_cell[i]->payload, (uint8_t)writer[0], sizeof(dl_cell[i]->payload));
+}
+static void dl_memory_report(const char *label) {
+    kprintf("[MEM] %s\n      M1 writes=%u last=%s | M2 writes=%u last=%s\n",
+            label, dl_cell[0]->writes, dl_cell[0]->last_writer,
+            dl_cell[1]->writes, dl_cell[1]->last_writer);
+    mem_print();
+}
+static void dl_memory_end(void) {
+    if (dl_cell[0]) kfree(dl_cell[0]);
+    if (dl_cell[1]) kfree(dl_cell[1]);
+    dl_cell[0] = dl_cell[1] = NULL;
+    mem_print();
+}
+
+// Thread A: M1 lalu M2. Thread B: M2 lalu M1, kecuali lock-ordering aktif.
 static void dl_worker(void *arg) {
     int which = (int)(uintptr_t)arg;
     int ordered = which >= 10;
@@ -135,54 +322,111 @@ static void dl_worker(void *arg) {
     if (which == 1 || ordered) { first = &dl_m1; second = &dl_m2; }
     else { first = &dl_m2; second = &dl_m1; }
     mutex_lock(first);
-    kprintf("  [%s] memegang %s\n", nm, first->name);
+    dl_memory_touch(first, nm);
+    kprintf("  [%s] memegang %s dan mengubah objek shared-memory (%p)\n", nm,
+            first->name, (void *)((first == &dl_m1) ? dl_cell[0] : dl_cell[1]));
     thread_sleep(100);
     kprintf("  [%s] ingin mengambil %s ...\n", nm, second->name);
     mutex_lock(second);
-    kprintf("  [%s] memegang %s dan %s -> critical section\n", nm, first->name, second->name);
+    dl_memory_touch(second, nm);
+    kprintf("  [%s] memegang %s dan %s -> critical section selesai\n", nm, first->name, second->name);
     mutex_unlock(second);
     mutex_unlock(first);
     kprintf("  [%s] selesai\n", nm);
 }
 
-// fix=0: picu deadlock lalu pulihkan. fix=1: tunjukkan lock ordering
-void demo_deadlock(int fix) {
+// Jalankan deadlock sungguhan pada dua objek heap; setelah recovery, heap dibersihkan.
+int demo_deadlock(int fix) {
+    if (!dl_memory_begin()) return 0;
     mutex_init(&dl_m1, "M1");
     mutex_init(&dl_m2, "M2");
+    int ok = 1;
     if (!fix) {
         kprintf("== Demo DEADLOCK: A kunci M1->M2, B kunci M2->M1 ==\n");
         thread_t *a = thread_create("dl-A", dl_worker, (void *)(uintptr_t)1);
         thread_t *b = thread_create("dl-B", dl_worker, (void *)(uintptr_t)2);
-        if (!a || !b) { kprintf("Gagal membuat thread\n"); return; }
+        if (!a || !b) {
+            if (a) thread_join(a);
+            if (b) thread_join(b);
+            thread_reap();
+            dl_memory_end();
+            return 0;
+        }
         thread_sleep(400);
-        kprintf("-- 400 ms kemudian, status thread: --\n");
-        ps_print();
-        int cycles = deadlock_scan(1);
+        int cycles = deadlock_scan(0);
+        /* Beri scheduler beberapa tick tambahan jika worker belum sama-sama
+           sampai di mutex kedua. Ini menghindari hasil bergantung timing QEMU. */
+        for (int retry = 0; !cycles && retry < 10; retry++) {
+            thread_sleep(20);
+            cycles = deadlock_scan(0);
+        }
+        kprintf("-- Status ketika diperiksa --\n");
+        ps_print(0);
+        cycles = deadlock_scan(1);
         if (cycles) {
-            kprintf("-- Terdapat %d siklus: kondisi circular wait terpenuhi -> DEADLOCK --\n", cycles);
-            kprintf("-- Recovery: mengakhiri korban dl-A (T%d), mutex miliknya dilepas --\n", a->tid);
-            thread_kill(a->tid);
+            dl_memory_report("ketika deadlock: dua thread tertahan, isi memori tetap terjaga");
+            kprintf("-- Terdapat %d siklus circular-wait -> DEADLOCK terdeteksi --\n", cycles);
+            kprintf("-- Recovery: hentikan korban dl-A (T%d), lepaskan mutex miliknya --\n", a->tid);
+            if (thread_kill(a->tid) != 0) ok = 0;
             thread_join(b);
-            kprintf("-- dl-B berhasil menyelesaikan tugas setelah korban dihentikan --\n");
+            thread_join(a);
+            if (b->state != TS_TERMINATED || a->state != TS_TERMINATED) ok = 0;
+            kprintf("-- dl-B %s setelah mutex korban dilepas --\n",
+                    b->state == TS_TERMINATED ? "berhasil menyelesaikan tugas" : "gagal melanjutkan");
         } else {
-            kprintf("-- Tidak ada deadlock terdeteksi (timing) --\n");
-            thread_join(a); thread_join(b);
+            kprintf("-- FAIL: deadlock tidak terbentuk setelah waktu tunggu --\n");
+            thread_kill(a->tid);
+            thread_kill(b->tid);
+            ok = 0;
         }
     } else {
         kprintf("== Demo PENCEGAHAN: keduanya mengunci M1 lalu M2 (lock ordering) ==\n");
         thread_t *a = thread_create("ok-A", dl_worker, (void *)(uintptr_t)11);
         thread_t *b = thread_create("ok-B", dl_worker, (void *)(uintptr_t)12);
-        if (!a || !b) { kprintf("Gagal membuat thread\n"); return; }
+        if (!a || !b) {
+            if (a) thread_join(a);
+            if (b) thread_join(b);
+            thread_reap();
+            dl_memory_end();
+            return 0;
+        }
         thread_join(a);
         thread_join(b);
-        kprintf("-- Kedua thread selesai: tidak ada circular wait, tidak ada deadlock --\n");
+        int cycles = deadlock_scan(0);
+        dl_memory_report("setelah lock ordering: kedua thread selesai");
+        if (cycles || a->state != TS_TERMINATED || b->state != TS_TERMINATED ||
+            dl_cell[0]->writes != 2 || dl_cell[1]->writes != 2) ok = 0;
+        kprintf("-- Kedua thread selesai: %s --\n", ok ? "tidak ada deadlock" : "uji pencegahan gagal");
     }
+    thread_reap();
+    dl_memory_end();
+    kprintf("HASIL DEADLOCK %s: %s\n", fix ? "FIX" : "RECOVERY", ok ? "PASS" : "FAIL");
+    return ok && heap_check() == 0;
+}
+
+int demo_selftest(void) {
+    int thread_ok, sync_ok, deadlock_ok, order_ok, memory_ok;
+    kprintf("==================================================\n");
+    kprintf(" PRABRORO OS - INTEGRATED KERNEL SELF TEST\n");
+    kprintf("==================================================\n");
+    thread_ok = demo_threads();
+    sync_ok = demo_sync_test();
+    deadlock_ok = demo_deadlock(0);
+    order_ok = demo_deadlock(1);
+    memory_ok = demo_memtest();
+    int ok = thread_ok && sync_ok && deadlock_ok && order_ok && memory_ok;
+    kprintf("\nSELFTEST: %s\n", ok ? "SEMUA KOMPONEN LULUS" : "ADA KOMPONEN GAGAL");
+    kprintf("thread=%s sync=%s deadlock=%s lock-order=%s heap=%s\n",
+            thread_ok ? "PASS" : "FAIL", sync_ok ? "PASS" : "FAIL",
+            deadlock_ok ? "PASS" : "FAIL", order_ok ? "PASS" : "FAIL",
+            memory_ok ? "PASS" : "FAIL");
+    return ok;
 }
 
 // Uji alokator
 #define MT_MAX 64
 // Habiskan memori sampai OOM, bebaskan, lalu cek kembali normal
-void demo_memtest(void) {
+int demo_memtest(void) {
     static void *ptr[MT_MAX];
     int n = 0, ok = 1;
     const size_t chunk = 64 * 1024;
@@ -220,11 +464,14 @@ void demo_memtest(void) {
     int r = kfree(x);
     kprintf("kfree kedua -> %s\n", r == KFREE_DOUBLE ? "terdeteksi & ditolak" : "TIDAK terdeteksi");
     if (r != KFREE_DOUBLE) ok = 0;
-    kprintf("[6] kfree(pointer sembarang) -> %s\n", kfree((void *)0x1234) == KFREE_INVALID ? "ditolak" : "DITERIMA?!");
+    int invalid = kfree((void *)0x1234);
+    kprintf("[6] kfree(pointer sembarang) -> %s\n", invalid == KFREE_INVALID ? "ditolak" : "DITERIMA?!");
+    if (invalid != KFREE_INVALID) ok = 0;
 
     if (b.used != a.used || b.blocks != a.blocks || heap_check() != 0) ok = 0;
     kprintf("HASIL: %s (memori kembali ke kondisi awal: used %u -> %u byte)\n",
             ok ? "PASS" : "FAIL", (uint32_t)a.used, (uint32_t)b.used);
+    return ok;
 }
 
 // Cetak PASS atau FAIL
@@ -273,7 +520,7 @@ static int acl_all = 1;
 static void expect(const char *what, int rc, int should_succeed) {
     int ok = should_succeed ? (rc >= 0) : (rc == VFS_EACCES);
     kprintf("  [%s] %-44s -> %s\n", ok ? "PASS" : "FAIL", what,
-            rc >= 0 ? "DIIZINKAN" : vfs_strerror(rc));
+            rc >= 0 ? "DIIZINKAN" : rc == VFS_EACCES ? "ditolak (EACCES)" : vfs_strerror(rc));
     if (!ok) acl_all = 0;
 }
 

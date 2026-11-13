@@ -44,6 +44,8 @@ static void test_heap(void) {
     CHECK(a && b && c && a != b && b != c);
     memset(a, 1, 100); memset(b, 2, 200); memset(c, 3, 300);
     CHECK(((uint8_t *)a)[99] == 1 && ((uint8_t *)b)[0] == 2 && ((uint8_t *)c)[299] == 3);
+    CHECK(kfree((uint8_t *)a + 8) == KFREE_INVALID); // pointer di tengah payload bukan pointer alokasi
+    CHECK(heap_check() == 0);
     heap_get_stats(&s1);
     CHECK(s1.used == 104 + 200 + 304 && heap_check() == 0);
 
@@ -110,6 +112,7 @@ static void test_vfs(void) {
     vfs_init();
     auth_init();
     int root = 0, prabowo = auth_find("prabowo"), teddy = auth_find("teddy");
+    vfs_stat_t st;
     CHECK(prabowo == 1000 && teddy == 1001);
 
     CHECK(vfs_create("a.txt", root) == VFS_OK);
@@ -130,60 +133,68 @@ static void test_vfs(void) {
     CHECK(vfs_create("", root) == VFS_EINVAL);
     CHECK(vfs_create("a b", root) == VFS_EINVAL);
     CHECK(vfs_create("a/b", root) == VFS_EINVAL);
-    CHECK(vfs_create("namayangsangatpanjangsekalilebih", root) == VFS_EINVAL);
+    CHECK(vfs_create("namayangsangatpanjangsekalilebih.txt", root) == VFS_EINVAL);
+    CHECK(vfs_create("a.pdf", root) == VFS_EEXT);
+    CHECK(vfs_create("catatan.md", root) == VFS_EEXT);
+    CHECK(vfs_create("gambar.png", root) == VFS_EEXT);
+    CHECK(vfs_create("UPPER.TXT", root) == VFS_EEXT);
+    CHECK(vfs_create(".txt", root) == VFS_EINVAL);
+    CHECK(vfs_write("a.pdf", "x", 1, 0, root) == VFS_EEXT);
+    CHECK(vfs_read("a.pdf", buf, sizeof(buf), root) == VFS_EEXT);
+    CHECK(vfs_delete("a.pdf", root) == VFS_EEXT);
+    CHECK(vfs_stat("a.pdf", &st) == VFS_EEXT);
 
-    CHECK(vfs_create("big", root) == VFS_OK);
+    CHECK(vfs_create("big.txt", root) == VFS_OK);
     static char data[5000], back[5000];
     for (int i = 0; i < 5000; i++) data[i] = (char)('A' + i % 26);
-    CHECK(vfs_write("big", data, 5000, 0, root) == 5000);
-    CHECK(vfs_read("big", back, 5000, root) == 5000 && memcmp(data, back, 5000) == 0);
-    CHECK(vfs_write("big", data, 2000, 1, root) == 2000);
-    CHECK(vfs_read("big", back, 5000, root) == 5000);
+    CHECK(vfs_write("big.txt", data, 5000, 0, root) == 5000);
+    CHECK(vfs_read("big.txt", back, 5000, root) == 5000 && memcmp(data, back, 5000) == 0);
+    CHECK(vfs_write("big.txt", data, 2000, 1, root) == 2000);
+    CHECK(vfs_read("big.txt", back, 5000, root) == 5000);
     char big2[8200]; memset(big2, 'x', sizeof big2);
-    CHECK(vfs_write("big", big2, 8200, 0, root) == VFS_EFBIG);
-    CHECK(vfs_read("big", back, 5000, root) == 5000 && memcmp(data, back, 5000) == 0);
+    CHECK(vfs_write("big.txt", big2, 8200, 0, root) == VFS_EFBIG);
+    CHECK(vfs_read("big.txt", back, 5000, root) == 5000 && memcmp(data, back, 5000) == 0);
     uint32_t tot, fr, bs;
     vfs_statfs(&tot, &fr, &bs);
     CHECK(fr == tot - 14);
-    CHECK(vfs_delete("big", root) == VFS_OK);
+    CHECK(vfs_delete("big.txt", root) == VFS_OK);
     vfs_statfs(&tot, &fr, &bs);
     CHECK(fr == tot);
 
     char name[16]; int made = 0;
-    for (int i = 0; i < 32; i++) { snprintf(name, sizeof name, "f%d", i); if (vfs_create(name, root) == VFS_OK) made++; }
+    for (int i = 0; i < 32; i++) { snprintf(name, sizeof name, "f%d.txt", i); if (vfs_create(name, root) == VFS_OK) made++; }
     CHECK(made == 32);
-    CHECK(vfs_create("extra", root) == VFS_ENOSPC);
+    CHECK(vfs_create("extra.txt", root) == VFS_ENOSPC);
     int ok_blocks = 0;
-    for (int i = 0; i < 32; i++) { snprintf(name, sizeof name, "f%d", i); if (vfs_write(name, data, 5000, 0, root) == 5000) ok_blocks++; else break; }
+    for (int i = 0; i < 32; i++) { snprintf(name, sizeof name, "f%d.txt", i); if (vfs_write(name, data, 5000, 0, root) == 5000) ok_blocks++; else break; }
     CHECK(ok_blocks == 25);
-    CHECK(vfs_write("f25", data, 5000, 0, root) == VFS_ENOSPC);
-    CHECK(vfs_write("f25", "x", 1, 0, root) == 1);
-    for (int i = 0; i < 32; i++) { snprintf(name, sizeof name, "f%d", i); CHECK(vfs_delete(name, root) == VFS_OK); }
+    CHECK(vfs_write("f25.txt", data, 5000, 0, root) == VFS_ENOSPC);
+    CHECK(vfs_write("f25.txt", "x", 1, 0, root) == 1);
+    for (int i = 0; i < 32; i++) { snprintf(name, sizeof name, "f%d.txt", i); CHECK(vfs_delete(name, root) == VFS_OK); }
     vfs_statfs(&tot, &fr, &bs);
     CHECK(fr == tot);
 
-    CHECK(vfs_create("pub", root) == VFS_OK && vfs_write("pub", "p", 1, 0, root) == 1);
-    CHECK(vfs_read("pub", buf, 10, prabowo) == 1);
-    CHECK(vfs_write("pub", "x", 1, 0, prabowo) == VFS_EACCES);
-    CHECK(vfs_delete("pub", prabowo) == VFS_EACCES);
-    CHECK(vfs_chmod("pub", 60, root) == VFS_OK);
-    CHECK(vfs_read("pub", buf, 10, prabowo) == VFS_EACCES);
-    CHECK(vfs_read("pub", buf, 10, root) == 1);
-    CHECK(vfs_chmod("pub", 66, prabowo) == VFS_EACCES);
-    CHECK(vfs_chown("pub", prabowo, prabowo) == VFS_EACCES);
-    CHECK(vfs_chown("pub", prabowo, root) == VFS_OK);
-    CHECK(vfs_read("pub", buf, 10, prabowo) == 1);
-    CHECK(vfs_write("pub", "y", 1, 0, prabowo) == 1);
-    CHECK(vfs_read("pub", buf, 10, teddy) == VFS_EACCES);
-    CHECK(vfs_chmod("pub", 78, prabowo) == VFS_EINVAL);
-    CHECK(vfs_delete("pub", teddy) == VFS_EACCES);
-    CHECK(vfs_delete("pub", prabowo) == VFS_OK);
+    CHECK(vfs_create("pub.txt", root) == VFS_OK && vfs_write("pub.txt", "p", 1, 0, root) == 1);
+    CHECK(vfs_read("pub.txt", buf, 10, prabowo) == 1);
+    CHECK(vfs_write("pub.txt", "x", 1, 0, prabowo) == VFS_EACCES);
+    CHECK(vfs_delete("pub.txt", prabowo) == VFS_EACCES);
+    CHECK(vfs_chmod("pub.txt", 60, root) == VFS_OK);
+    CHECK(vfs_read("pub.txt", buf, 10, prabowo) == VFS_EACCES);
+    CHECK(vfs_read("pub.txt", buf, 10, root) == 1);
+    CHECK(vfs_chmod("pub.txt", 66, prabowo) == VFS_EACCES);
+    CHECK(vfs_chown("pub.txt", prabowo, prabowo) == VFS_EACCES);
+    CHECK(vfs_chown("pub.txt", prabowo, root) == VFS_OK);
+    CHECK(vfs_read("pub.txt", buf, 10, prabowo) == 1);
+    CHECK(vfs_write("pub.txt", "y", 1, 0, prabowo) == 1);
+    CHECK(vfs_read("pub.txt", buf, 10, teddy) == VFS_EACCES);
+    CHECK(vfs_chmod("pub.txt", 78, prabowo) == VFS_EINVAL);
+    CHECK(vfs_delete("pub.txt", teddy) == VFS_EACCES);
+    CHECK(vfs_delete("pub.txt", prabowo) == VFS_OK);
 
-    CHECK(vfs_create("g", prabowo) == VFS_OK);
-    CHECK(vfs_write("g", "z", 1, 0, prabowo) == 1);
-    CHECK(vfs_write("g", "z", 1, 1, root) == 1);
-    vfs_stat_t st;
-    CHECK(vfs_stat("g", &st) == VFS_OK && st.uid == prabowo && st.size == 2 && st.operm == 6 && st.gperm == 4);
+    CHECK(vfs_create("g.txt", prabowo) == VFS_OK);
+    CHECK(vfs_write("g.txt", "z", 1, 0, prabowo) == 1);
+    CHECK(vfs_write("g.txt", "z", 1, 1, root) == 1);
+    CHECK(vfs_stat("g.txt", &st) == VFS_OK && st.uid == prabowo && st.size == 2 && st.operm == 6 && st.gperm == 4);
     int cnt = 0; for (int i = 0; vfs_readdir(i, &st) == VFS_OK; i++) cnt++;
     CHECK(cnt == 1);
 }

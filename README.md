@@ -27,6 +27,10 @@ Windows (PowerShell), dari folder proyek:
     cd build
     & "C:\Program Files\qemu\qemu-system-i386.exe" -drive format=raw,file=prabroro.img -m 64 -display gtk,zoom-to-fit=on
 
+Image ini berukuran 1,44 MB, jadi bisa juga dipasang sebagai disket (floppy) di
+VirtualBox, VMware, atau Bochs. Di QEMU: `qemu-system-i386 -fda build/prabroro.img -m 64`
+(atau `make run-floppy`).
+
 ## Cara membangun ulang
 
 Butuh Linux (atau WSL) dengan gcc, make, dan qemu:
@@ -41,11 +45,11 @@ Ketik `help` di dalam OS untuk melihat daftar perintah. Perintah dikelompokkan:
 
     umum    help about clear echo uptime
     thread  ps sched threads trace sleep kill
-    sync    race deadlock
+    sync    race synctest deadlock
     memori  mem memmap memslots malloc free memtest
     berkas  ls create write append cat rm stat chmod chown fstest
     user    whoami users su acltest adduser deluser rename passwd
-    sistem  reboot halt
+    sistem  selftest reboot halt
 
 Ketik `help <kelompok>` untuk rincian, misalnya `help berkas`.
 Perintah bertanda `*` di `help` hanya bisa dijalankan root.
@@ -68,9 +72,16 @@ jadi hilang setelah reboot.
 
 1. BIOS memuat sektor pertama disk (bootloader, 512 byte) ke alamat `0x7C00`.
 2. Bootloader (`boot/boot.S`, mode 16-bit) membaca kernel mulai sektor 1 ke alamat
-   `0x10000` lewat BIOS INT 13h, maksimal 32 sektor per putaran. Jumlah sektor kernel
-   dihitung otomatis oleh Makefile. Jika disk gagal dibaca, muncul pesan
-   "GAGAL membaca disk!" lalu CPU berhenti.
+   `0x10000` lewat BIOS INT 13h. Jumlah sektor kernel dihitung otomatis oleh Makefile.
+   Ada dua jalur baca, dipilih dari nomor disk yang diberikan BIOS (`DL`):
+   - Disk keras, SATA, USB, virtio (`DL >= 0x80`): LBA lewat INT 13h `AH=42h`, maksimal
+     32 sektor per putaran.
+   - Disket (`DL < 0x80`): CHS lewat INT 13h `AH=02h`, geometri 18 sektor x 2 kepala
+     (sama dengan image 1,44 MB). BIOS disket tidak punya `AH=42h`, jadi jalur ini perlu.
+     Satu putaran tidak melewati ujung track, sisa kernel, maupun batas DMA 64 KB, dan
+     pembacaan yang gagal diulang (reset pengendali) sampai 8 kali.
+
+   Jika disk gagal dibaca, muncul pesan "GAGAL membaca disk!" lalu CPU berhenti.
 3. Bootloader membuka jalur A20 (port `0x92`), memuat GDT sementara, menyalakan bit PE
    di `CR0`, lalu lompat jauh ke kode 32-bit. Segmen diatur, stack diletakkan di
    `0x90000`, lalu lompat ke `0x10000`.
@@ -143,20 +154,28 @@ Port perangkat keras yang dipakai: `0x20`/`0xA0` (PIC), `0x40`/`0x43` (timer PIT
   interupsi, menjalankan fungsi thread, lalu memanggil `thread_exit`.
 - Operasi yang tersedia: buat, selesai, serahkan CPU (`thread_yield`), tidur
   (`thread_sleep`), tunggu thread lain (`thread_join`), dan hentikan paksa (`thread_kill`).
-  `kill` melepas semua mutex milik thread itu dan membangunkan thread yang menunggunya.
+  `kill` maupun `thread_exit` melepas semua mutex milik thread yang dihentikan/selesai dan
+  membangunkan thread yang menunggunya.
   Thread idle, shell, dan thread yang sedang berjalan tidak bisa di-`kill`.
 - Stack thread yang sudah TERMINATED dibebaskan oleh `thread_reap` (dipanggil setiap
   putaran shell) atau saat slotnya dipakai ulang.
-- `trace on` menampilkan setiap perubahan status thread; `ps` menampilkan semua thread,
-  statusnya, waktu CPU, dan apa yang sedang ditunggu; `sched` menampilkan statistik
-  penjadwal.
+- `trace on` mencatat setiap transisi status sebagai event berurutan dengan nomor dan tick.
+  Trace adalah riwayat (history), bukan snapshot. `ps` menampilkan keadaan terkini pada saat
+  perintah dijalankan; karena thread terus berubah, hasil `ps` setelah trace memang tidak
+  harus sama dengan baris trace yang lebih lama. `ps all` juga menampilkan slot thread yang
+  kosong. Kolom AKTIF membedakan thread ON (NEW/READY/RUNNING/WAITING) dan OFF
+  (TERMINATED/UNUSED), serta kolom menunggu menjelaskan sleep, join, mutex, atau semaphore.
+  `sched` menampilkan statistik penjadwal dan snapshot thread.
 
 ### Sinkronisasi
 
-- Mutex: satu pemilik, thread lain antre FIFO dan tidur (WAITING). Tersedia
+- Mutex: satu pemilik, thread lain antre FIFO dan tidur (WAITING). Jika pemilik berakhir
+  normal atau di-`kill`, mutex miliknya dilepas dan waiter dibangunkan. Tersedia
   `mutex_lock`, `mutex_trylock`, dan `mutex_unlock`. Unlock oleh thread yang bukan
   pemilik ditolak dengan peringatan. Semua mutex tercatat di registry (maks 16) agar bisa
-  dilepas otomatis saat pemiliknya di-`kill`.
+  dilepas otomatis saat pemiliknya di-`kill`. Tautan antrean READY scheduler (`qnext`)
+  dipisahkan dari tautan antrean tunggu sinkronisasi (`wqnext`) agar satu thread tidak
+  merusak dua antrean berbeda.
 - Semaphore: penghitung izin dengan `sem_wait` dan `sem_post`.
 - Deteksi deadlock: `find_cycle` menelusuri rantai "thread menunggu mutex milik thread
   siapa". Jika rantai kembali ke thread awal, terjadi siklus saling menunggu. Pemeriksaan
@@ -176,8 +195,13 @@ semaphore" di bawah.
   sekaligus mendeteksi kerusakan.
 - Blok yang terlalu besar dipecah (sisa harus cukup untuk header ditambah 16 byte). Saat
   `kfree`, blok bebas yang bertetangga digabung (coalescing) agar heap tidak terpecah-pecah.
+- Metadata allocator (`first`, header blok, rantai `next/prev`, dan statistik) diserialisasi
+  dengan `irq_save`/`irq_restore`. Ini membuat operasi heap atomik terhadap preemption timer
+  pada desain satu CPU. Isi payload yang dipakai bersama oleh beberapa thread tetap harus
+  dilindungi mutex/semaphore; uji `race` dan `deadlock` memperlihatkan hal tersebut.
 - Aman saat memori habis: `kmalloc` mengembalikan `NULL` dan kernel tetap berjalan.
-  `kfree` menolak pointer di luar heap atau tidak valid, dan mendeteksi double free.
+  `kfree` hanya menerima alamat awal payload dari blok yang valid, menolak pointer interior
+  atau pointer di luar heap, dan mendeteksi double free.
 - `heap_check` memeriksa keutuhan seluruh rantai blok. Statistik dan peta heap dilihat
   dengan `mem`, `memmap`, dan `memslots`.
 
@@ -189,7 +213,7 @@ fungsi, sehingga penyimpanan lain bisa dipasang tanpa mengubah VFS.
 - RAMFS: maksimal 32 berkas, 256 blok x 512 byte (128 KB), tiap berkas maksimal 16 blok
   (8 KB). Pemakaian blok dicatat dengan bitmap. Tidak ada direktori (semua berkas berada
   di satu daftar). Waktu ubah dicatat dalam tick.
-- Nama berkas 1-23 karakter, tanpa spasi dan tanpa `/`.
+- Nama berkas wajib memakai ekstensi `.txt` (huruf kecil), tanpa spasi dan tanpa `/`; panjang total maksimum 23 karakter (nama dasar maksimum 19 karakter). Pembuatan maupun penulisan dengan ekstensi lain ditolak.
 - Izin ditulis dua digit `OG` (O = pemilik, G = pengguna lain) dengan r=4, w=2, x=1.
   Berkas baru berizin `64` (rw-r--). Baca butuh izin r, tulis butuh izin w. Hapus dan
   `chmod` hanya untuk pemilik atau root, `chown` hanya untuk root, dan root melewati
@@ -214,7 +238,7 @@ fungsi, sehingga penyimpanan lain bisa dipasang tanpa mengubah VFS.
 
 ### Konsol, serial, dan keyboard
 
-- Layar teks VGA 80 x 25 dengan 16 warna dan kursor perangkat keras.
+- Layar teks VGA 80 x 25 dengan 16 warna dan kursor perangkat keras. Teks panjang otomatis berlanjut ke baris berikutnya saat mencapai kolom ke-80; Backspace tetap dapat menghapus karakter dari baris sebelumnya.
 - Riwayat 400 baris yang sudah keluar dari atas layar. Scroll dengan PageUp/PageDown
   (12 baris), panah atas/bawah (1 baris), Home dan End. Saat ada keluaran baru, tampilan
   otomatis kembali ke layar aktif.
@@ -238,10 +262,13 @@ keyboard controller, `halt` mengirim sinyal mati ke QEMU lalu menghentikan CPU.
 
 | Perintah | Isi |
 |----------|-----|
-| `threads` | Dua thread: worker-A tidur tiga kali 80 ms, worker-B menghitung bilangan prima di bawah 30000. Perubahan status ditampilkan (trace). |
-| `race [none\|mutex\|sem] [n]` | Dua thread menaikkan satu counter n kali (bawaan 200000). Tanpa argumen: membandingkan tanpa pengunci dan dengan mutex. Hasil dibandingkan dengan nilai seharusnya. |
-| `deadlock` | Thread A mengunci M1 lalu M2, thread B mengunci M2 lalu M1. Siklus dideteksi, korban dihentikan, thread lain menyelesaikan tugasnya. |
-| `deadlock fix` | Kedua thread mengunci dengan urutan sama (lock ordering), sehingga tidak ada deadlock. |
+| `threads` | Uji lifecycle scheduler: membuat dua thread, memperlihatkan transisi trace, menguji sleep/join, lalu memverifikasi status TERMINATED. |
+| `ps [all]` | Snapshot status thread saat ini. `ps all` menampilkan seluruh slot termasuk UNUSED; kolom AKTIF menunjukkan ON/OFF dan alasan WAITING. |
+| `race [none\|mutex\|sem] [n]` | Dua thread menaikkan counter pada shared memory yang dialokasikan dari heap. Mode tanpa pengunci harus menunjukkan lost update; mutex/semaphore harus menghasilkan nilai tepat. |
+| `synctest` | Uji otomatis race, mutex, semaphore, dan pelepasan mutex saat thread exit tanpa pengguna harus menyiapkan skenario sendiri. |
+| `deadlock` | Dua thread mengunci objek shared-memory M1/M2 dengan urutan berlawanan. Siklus dideteksi, korban dihentikan, mutex dilepas, lalu thread lain menyelesaikan tugas. Statistik heap dan isi dua objek memori ditampilkan sebelum, saat, dan setelah recovery. |
+| `deadlock fix` | Kedua thread mengunci dua objek memori dengan urutan sama (lock ordering), lalu memverifikasi bahwa tidak ada siklus. |
+| `selftest` | Menjalankan pengujian terintegrasi thread/scheduler, race + mutex + semaphore, deadlock/recovery, lock ordering, dan heap. |
 | `memtest` | Alokasi blok 64 KB sampai Out of Memory, minta ~2 GB (harus NULL), cek isi memori, free blok ganjil lalu sisanya (uji coalescing), uji double free dan pointer sembarang. Hasil PASS atau FAIL. |
 | `fstest` | Uji create, read, update (timpa dan tambah), dan delete berkas. |
 | `acltest` | Uji hak akses sebagai root dan sebagai pengguna biasa. Perlu minimal satu pengguna selain root. |
@@ -268,10 +295,11 @@ Kode yang sama bisa dikompilasi dalam tiga mode (diatur dengan macro `HOST_TEST`
 | `make test` | Uji unit di komputer biasa: printf, heap, VFS, izin, dan pengguna. |
 | `make sim` | Menjalankan penjadwal dan demo asli sebagai program Linux 32-bit (sinyal SIGALRM berperan sebagai interupsi timer). |
 | `make test-shell` | Menguji shell dengan input otomatis. |
-| `make test-console` | Menguji scroll layar (dengan AddressSanitizer dan UBSan). |
+| `make test-console` | Menguji scroll, auto-wrap teks panjang, Backspace pada batas baris, dan Enter setelah baris tepat 80 kolom (AddressSanitizer dan UBSan). |
 | `make test-kbd` | Menguji tombol PageUp, PageDown, dan panah. |
 | `make test-boot` | Memastikan logo boot muat di layar 80 x 25. |
-| `make run`, `make run-serial` | Menjalankan di QEMU dengan jendela atau lewat terminal. |
+| `make test-bootloader` | Butuh QEMU dan Python 3. Memuat kernel tiruan (sampai 350 KB, melintasi batas 64 KB) lewat jalur disket dan disk keras, membandingkan isi memori byte demi byte, lalu mem-boot image asli sampai prompt. |
+| `make run`, `make run-serial`, `make run-floppy` | Menjalankan di QEMU: dengan jendela, lewat terminal, atau sebagai disket. |
 | `make clean` | Menghapus hasil build. |
 
 ## Mengapa memakai mutex dan semaphore
@@ -342,7 +370,8 @@ Berkas di `kernel/`:
 | `linker.ld` | Peta memori kernel |
 
 Berkas di `tests/`: `host_test.c`, `sim.c`, `shell_sim.c`, `console_test.c`,
-`kbd_test.c`, dan `boot_test.c` (dijalankan lewat target `make test*` dan `make sim`).
+`kbd_test.c`, `boot_test.c`, dan `bootloader_test.py` (dijalankan lewat target
+`make test*` dan `make sim`).
 
 ## Catatan
 

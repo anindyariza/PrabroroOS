@@ -57,6 +57,71 @@ int main(void) {
     char t[81]; row(0, t);
     CHECK(strcmp(t, "isi") == 0);
     console_scroll(-100000);
-    printf("%s\n", fails ? "GAGAL" : "scrollback: SEMUA LULUS");
+
+    // Teks yang melebihi lebar 80 kolom harus berlanjut ke baris berikutnya.
+    console_clear();
+    char long_text[166];
+    memset(long_text, 'A', 165);
+    long_text[165] = 0;
+    console_puts(long_text);
+    char first[81], second[81], third[81];
+    row(0, first); row(1, second); row(2, third);
+    CHECK(strlen(first) == 80 && strspn(first, "A") == 80);
+    CHECK(strlen(second) == 80 && strspn(second, "A") == 80);
+    CHECK(strcmp(third, "AAAAA") == 0);
+
+    // Backspace setelah auto-wrap harus menghapus karakter di ujung baris lama.
+    console_clear();
+    for (int i = 0; i < 80; i++) console_putc('X');
+    console_putc('\b'); console_putc(' '); console_putc('\b');
+    console_putc('Z');
+    CHECK((host_vga[79] & 0xFF) == 'Z');
+    CHECK((host_vga[80] & 0xFF) == ' ');
+
+    // Baris tepat selebar 80 kolom lalu Enter: baris berikutnya langsung dipakai, tanpa baris kosong palsu.
+    console_clear();
+    for (int i = 0; i < 80; i++) console_putc('B');
+    console_putc('\n');
+    console_puts("lanjut");
+    char r0[81], r1[81], r2[81];
+    row(0, r0); row(1, r1); row(2, r2);
+    CHECK(strspn(r0, "B") == 80);
+    CHECK(strcmp(r1, "lanjut") == 0);
+    CHECK(r2[0] == 0);
+
+    // Dua Enter setelah baris 80 kolom tetap menghasilkan tepat satu baris kosong.
+    console_clear();
+    for (int i = 0; i < 80; i++) console_putc('B');
+    console_puts("\n\nz");
+    row(1, r1); row(2, r2);
+    CHECK(r1[0] == 0);
+    CHECK(strcmp(r2, "z") == 0);
+
+    // Baris 160 kolom (dua baris penuh) lalu Enter.
+    console_clear();
+    for (int i = 0; i < 160; i++) console_putc('C');
+    console_puts("\nujung");
+    row(0, r0); row(1, r1); row(2, r2);
+    CHECK(strspn(r0, "C") == 80 && strspn(r1, "C") == 80);
+    CHECK(strcmp(r2, "ujung") == 0);
+
+    // Di baris paling bawah: auto-wrap menggulung layar sekali saja, Enter tidak menggulung lagi.
+    console_clear();
+    for (int i = 0; i < 24; i++) console_puts("x\n");
+    for (int i = 0; i < 80; i++) console_putc('D');
+    console_putc('\n');
+    console_puts("akhir");
+    char r23[81], r24[81];
+    row(23, r23); row(24, r24);
+    CHECK(strspn(r23, "D") == 80);
+    CHECK(strcmp(r24, "akhir") == 0);
+
+    // Enter biasa (baris pendek) tetap turun satu baris.
+    console_clear();
+    console_puts("a\nb\n\nc");
+    row(0, r0); row(1, r1); row(2, r2); char r3[81]; row(3, r3);
+    CHECK(strcmp(r0, "a") == 0 && strcmp(r1, "b") == 0 && r2[0] == 0 && strcmp(r3, "c") == 0);
+
+    printf("%s\n", fails ? "GAGAL" : "console: SEMUA LULUS");
     return fails != 0;
 }

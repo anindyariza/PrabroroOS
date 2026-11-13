@@ -128,8 +128,9 @@ static void cmd_help(int argc, char **argv, const char *raw) {
 static void cmd_about(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     kprintf("PrabroroOS v1.0 - Mini OS x86 32-bit (ditulis dengan C + GNU Assembly)\n");
-    kprintf("Fitur : bootloader sendiri, CLI, kernel thread, scheduler Round Robin preemptive,\n");
-    kprintf("        mutex/semaphore, deteksi deadlock, heap allocator, VFS+RAMFS, hak akses user.\n");
+    kprintf("Fitur : bootloader sendiri, CLI, kernel thread, scheduler Round Robin\n");
+    kprintf("        preemptive, mutex/semaphore, deteksi deadlock, heap allocator,\n");
+    kprintf("        VFS+RAMFS, hak akses user.\n");
 }
 
 // clear: bersihkan layar
@@ -148,8 +149,15 @@ static void cmd_uptime(int argc, char **argv, const char *raw) {
     kprintf("Uptime: %u detik (%u tick, timer %d Hz)\n", s, t, TIMER_HZ);
 }
 
-// ps: daftar thread dan statusnya
-static void cmd_ps(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; ps_print(); }
+// ps: snapshot thread; ps all juga menampilkan slot UNUSED
+static void cmd_ps(int argc, char **argv, const char *raw) {
+    (void)raw;
+    if (argc > 1 && strcmp(argv[1], "all") != 0) {
+        need_args("ps [all]");
+        return;
+    }
+    ps_print(argc > 1);
+}
 
 // sched: info penjadwal dan jumlah context switch
 static void cmd_sched(int argc, char **argv, const char *raw) {
@@ -157,16 +165,21 @@ static void cmd_sched(int argc, char **argv, const char *raw) {
     kprintf("Penjadwal    : Round Robin preemptive (antrian FIFO)\n");
     kprintf("Time slice   : %d tick = %d ms (timer PIT %d Hz, IRQ0)\n", QUANTUM_TICKS, QUANTUM_TICKS * 1000 / TIMER_HZ, TIMER_HZ);
     kprintf("Total tick   : %u, context switch: %u\n", get_ticks(), sched_switches());
-    kprintf("Trace status : %s\n", sched_get_trace() ? "on" : "off");
-    ps_print();
+    kprintf("Trace status : %s (log transisi; ps adalah snapshot saat ini)\n", sched_get_trace() ? "on" : "off");
+    ps_print(0);
 }
 
 // trace: tampilkan atau sembunyikan perubahan status thread
 static void cmd_trace(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("trace on|off"); return; }
+    if (strcmp(argv[1], "on") != 0 && strcmp(argv[1], "off") != 0) {
+        need_args("trace on|off");
+        return;
+    }
     sched_set_trace(strcmp(argv[1], "on") == 0);
-    kprintf("Trace perubahan status thread: %s\n", sched_get_trace() ? "on" : "off");
+    kprintf("Trace transisi thread: %s\n", sched_get_trace() ? "on" : "off");
+    kprintf("Catatan: trace = riwayat event; jalankan 'ps' untuk status terkini.\n");
 }
 
 // threads: demo dua thread
@@ -194,19 +207,32 @@ static void cmd_kill(int argc, char **argv, const char *raw) {
 // race: demo race condition (tanpa dan dengan pengunci)
 static void cmd_race(int argc, char **argv, const char *raw) {
     (void)raw;
-    int iters = 200000;
+    int iters = 5000;
     if (argc >= 3) iters = atoi(argv[2]);
-    if (argc < 2) { demo_race(0, iters); demo_race(1, iters); return; }
+    if (argc < 2) { demo_race(0, iters); demo_race(1, iters); demo_race(2, iters); return; }
     if (strcmp(argv[1], "none") == 0) demo_race(0, iters);
     else if (strcmp(argv[1], "mutex") == 0) demo_race(1, iters);
     else if (strcmp(argv[1], "sem") == 0) demo_race(2, iters);
-    else need_args("race [none|mutex|sem] [iterasi]   (tanpa argumen: bandingkan none vs mutex)");
+    else need_args("race [none|mutex|sem] [iterasi]\n  (tanpa argumen: bandingkan none, mutex, dan semaphore)");
 }
 
-// deadlock: demo deadlock, atau deadlock fix untuk solusinya
+// deadlock: uji deadlock + recovery atau pencegahan dengan lock ordering
 static void cmd_deadlock(int argc, char **argv, const char *raw) {
     (void)raw;
-    demo_deadlock(argc >= 2 && strcmp(argv[1], "fix") == 0);
+    if (argc > 1 && strcmp(argv[1], "fix") != 0) {
+        need_args("deadlock [fix]");
+        return;
+    }
+    demo_deadlock(argc >= 2);
+}
+
+static void cmd_synctest(int argc, char **argv, const char *raw) {
+    (void)argc; (void)argv; (void)raw;
+    demo_sync_test();
+}
+static void cmd_selftest(int argc, char **argv, const char *raw) {
+    (void)argc; (void)argv; (void)raw;
+    demo_selftest();
 }
 
 // Tabel pointer hasil malloc manual
@@ -327,14 +353,14 @@ static void report(const char *what, const char *name, int rc) {
 // create: buat berkas kosong
 static void cmd_create(int argc, char **argv, const char *raw) {
     (void)raw;
-    if (argc < 2) { need_args("create <nama>"); return; }
+    if (argc < 2) { need_args("create <nama.txt>"); return; }
     report("create", argv[1], vfs_create(argv[1], auth_uid()));
 }
 
 // cat: tampilkan isi berkas
 static void cmd_cat(int argc, char **argv, const char *raw) {
     (void)raw;
-    if (argc < 2) { need_args("cat <nama>"); return; }
+    if (argc < 2) { need_args("cat <nama.txt>"); return; }
     int r = vfs_read(argv[1], fbuf, FILE_BUF, auth_uid());
     if (r < 0) { report("cat", argv[1], r); return; }
     fbuf[r] = 0;
@@ -344,7 +370,7 @@ static void cmd_cat(int argc, char **argv, const char *raw) {
 
 // Dipakai write dan append; berkas dibuat otomatis jika belum ada
 static void do_write(int argc, char **argv, const char *raw, int append) {
-    if (argc < 3) { need_args(append ? "append <nama> <teks>" : "write <nama> <teks>   (gunakan \\n untuk baris baru)"); return; }
+    if (argc < 3) { need_args(append ? "append <nama.txt> <teks>" : "write <nama.txt> <teks>   (gunakan \\n untuk baris baru; hanya .txt)"); return; }
     static char text[LINE_MAX];
     int len = unescape(skip_words(raw, 2), text, LINE_MAX);
     int r = vfs_write(argv[1], text, (uint32_t)len, append, auth_uid());
@@ -363,14 +389,14 @@ static void cmd_append(int argc, char **argv, const char *raw) { do_write(argc, 
 // rm: hapus berkas
 static void cmd_rm(int argc, char **argv, const char *raw) {
     (void)raw;
-    if (argc < 2) { need_args("rm <nama>"); return; }
+    if (argc < 2) { need_args("rm <nama.txt>"); return; }
     report("rm", argv[1], vfs_delete(argv[1], auth_uid()));
 }
 
 // stat: rincian berkas
 static void cmd_stat(int argc, char **argv, const char *raw) {
     (void)raw;
-    if (argc < 2) { need_args("stat <nama>"); return; }
+    if (argc < 2) { need_args("stat <nama.txt>"); return; }
     vfs_stat_t st; char p[8];
     int r = vfs_stat(argv[1], &st);
     if (r < 0) { report("stat", argv[1], r); return; }
@@ -383,14 +409,14 @@ static void cmd_stat(int argc, char **argv, const char *raw) {
 // chmod: ubah izin berkas
 static void cmd_chmod(int argc, char **argv, const char *raw) {
     (void)raw;
-    if (argc < 3) { need_args("chmod <OG> <nama>   contoh: chmod 64 file.txt (O=pemilik, G=lainnya; r=4 w=2 x=1)"); return; }
+    if (argc < 3) { need_args("chmod <OG> <nama.txt>\n  contoh: chmod 64 file.txt (O=pemilik, G=lainnya; r=4 w=2 x=1)"); return; }
     report("chmod", argv[2], vfs_chmod(argv[2], atoi(argv[1]), auth_uid()));
 }
 
 // chown: ganti pemilik berkas (root)
 static void cmd_chown(int argc, char **argv, const char *raw) {
     (void)raw;
-    if (argc < 3) { need_args("chown <user> <nama>"); return; }
+    if (argc < 3) { need_args("chown <user> <nama.txt>"); return; }
     int u = auth_find(argv[1]);
     if (u < 0) { kprintf("Pengguna '%s' tidak ada\n", argv[1]); return; }
     report("chown", argv[2], vfs_chown(argv[2], u, auth_uid()));
@@ -438,7 +464,7 @@ static void read_pw_twice(const char *prompt1, const char *prompt2, char *out, i
 // adduser: tambah pengguna (root)
 static void cmd_adduser(int argc, char **argv, const char *raw) {
     (void)raw;
-    if (argc < 2) { need_args("adduser <nama> [password]   (tanpa password: akan diminta, tidak tampil)"); return; }
+    if (argc < 2) { need_args("adduser <nama> [password]\n  (tanpa password: akan diminta, tidak tampil)"); return; }
     char pw[AUTH_PW_MAX + 1];
     if (argc >= 3) { strncpy(pw, argv[2], AUTH_PW_MAX); pw[AUTH_PW_MAX] = 0; }
     else {
@@ -457,7 +483,7 @@ static void cmd_deluser(int argc, char **argv, const char *raw) {
     if (argc < 2) { need_args("deluser <nama>"); return; }
     int uid = auth_find(argv[1]);
     int r = auth_del(argv[1]);
-    if (r == AUTH_OK) kprintf("Pengguna '%s' (uid %d) dihapus. Berkas miliknya tetap ada dengan pemilik '?'; ganti dengan chown.\n", argv[1], uid);
+    if (r == AUTH_OK) kprintf("Pengguna '%s' (uid %d) dihapus.\n  Berkas miliknya tetap ada dengan pemilik '?'; ganti dengan chown.\n", argv[1], uid);
     else kprintf("deluser gagal: %s\n", auth_strerror(r));
 }
 
@@ -518,14 +544,16 @@ static const cmd_t cmds[] = {
     { "clear", "umum", "bersihkan layar", 0, cmd_clear },
     { "echo", "umum", "cetak teks", 0, cmd_echo },
     { "uptime", "umum", "waktu sejak boot", 0, cmd_uptime },
-    { "ps", "thread", "daftar thread + status", 0, cmd_ps },
+    { "ps", "thread", "ps [all] snapshot status thread (all menampilkan slot kosong)", 0, cmd_ps },
     { "sched", "thread", "info penjadwal & statistik", 0, cmd_sched },
-    { "threads", "thread", "demo 2 thread + perubahan status", 0, cmd_threads },
+    { "threads", "thread", "uji lifecycle scheduler + trace status thread", 0, cmd_threads },
     { "trace", "thread", "trace on|off perubahan status thread", 1, cmd_trace },
     { "sleep", "thread", "tidur <ms> (demo status WAITING)", 0, cmd_sleep },
     { "kill", "thread", "kill <tid> hentikan thread", 1, cmd_kill },
-    { "race", "sync", "race [none|mutex|sem] [n] demo race condition", 0, cmd_race },
-    { "deadlock", "sync", "deadlock [fix] demo deadlock & solusi", 0, cmd_deadlock },
+    { "race", "sync", "race [none|mutex|sem] [n] uji shared-memory", 0, cmd_race },
+    { "synctest", "sync", "uji otomatis race, mutex, dan semaphore", 0, cmd_synctest },
+    { "deadlock", "sync", "deadlock [fix] uji deadlock + recovery/lock ordering", 0, cmd_deadlock },
+    { "selftest", "sistem", "uji otomatis thread, sinkronisasi, deadlock, dan heap", 0, cmd_selftest },
     { "mem", "memori", "statistik heap", 0, cmd_mem },
     { "memmap", "memori", "memmap [all] peta blok heap", 0, cmd_memmap },
     { "memslots", "memori", "memslots daftar slot hasil malloc", 0, cmd_memslots },
@@ -533,14 +561,14 @@ static const cmd_t cmds[] = {
     { "free", "memori", "free <slot> bebaskan memori", 0, cmd_free },
     { "memtest", "memori", "uji alokator + Out of Memory", 0, cmd_memtest },
     { "ls", "berkas", "daftar berkas", 0, cmd_ls },
-    { "create", "berkas", "create <nama> buat berkas kosong", 0, cmd_create },
-    { "write", "berkas", "write <nama> <teks> tulis/ganti isi", 0, cmd_write },
-    { "append", "berkas", "append <nama> <teks> tambah isi", 0, cmd_append },
-    { "cat", "berkas", "cat <nama> baca berkas", 0, cmd_cat },
-    { "rm", "berkas", "rm <nama> hapus berkas", 0, cmd_rm },
-    { "stat", "berkas", "stat <nama> detail berkas", 0, cmd_stat },
-    { "chmod", "berkas", "chmod <OG> <nama> ubah izin", 0, cmd_chmod },
-    { "chown", "berkas", "chown <user> <nama> ganti pemilik", 1, cmd_chown },
+    { "create", "berkas", "create <nama.txt> buat berkas kosong (.txt saja)", 0, cmd_create },
+    { "write", "berkas", "write <nama.txt> <teks> tulis/ganti isi (.txt saja)", 0, cmd_write },
+    { "append", "berkas", "append <nama.txt> <teks> tambah isi (.txt saja)", 0, cmd_append },
+    { "cat", "berkas", "cat <nama.txt> baca berkas", 0, cmd_cat },
+    { "rm", "berkas", "rm <nama.txt> hapus berkas", 0, cmd_rm },
+    { "stat", "berkas", "stat <nama.txt> detail berkas", 0, cmd_stat },
+    { "chmod", "berkas", "chmod <OG> <nama.txt> ubah izin", 0, cmd_chmod },
+    { "chown", "berkas", "chown <user> <nama.txt> ganti pemilik", 1, cmd_chown },
     { "fstest", "berkas", "uji otomatis CRUD berkas", 0, cmd_fstest },
     { "whoami", "user", "pengguna aktif", 0, cmd_whoami },
     { "users", "user", "daftar pengguna", 0, cmd_users },

@@ -9,24 +9,24 @@ static mutex_t *registry[MAX_MUTEX];
 
 // Antrian tunggu: tambah, ambil, dan hapus thread
 static void wq_push(thread_t **head, thread_t **tail, thread_t *t) {
-    t->qnext = NULL;
-    if (*tail) (*tail)->qnext = t; else *head = t;
+    t->wqnext = NULL;
+    if (*tail) (*tail)->wqnext = t; else *head = t;
     *tail = t;
 }
 // Ambil thread terdepan dari antrian tunggu
 static thread_t *wq_pop(thread_t **head, thread_t **tail) {
     thread_t *t = *head;
-    if (t) { *head = t->qnext; if (!*head) *tail = NULL; t->qnext = NULL; }
+    if (t) { *head = t->wqnext; if (!*head) *tail = NULL; t->wqnext = NULL; }
     return t;
 }
 // Hapus thread tertentu dari antrian tunggu
 static void wq_remove(thread_t **head, thread_t **tail, thread_t *t) {
     thread_t *prev = NULL;
-    for (thread_t *p = *head; p; prev = p, p = p->qnext) {
+    for (thread_t *p = *head; p; prev = p, p = p->wqnext) {
         if (p == t) {
-            if (prev) prev->qnext = p->qnext; else *head = p->qnext;
+            if (prev) prev->wqnext = p->wqnext; else *head = p->wqnext;
             if (*tail == p) *tail = prev;
-            p->qnext = NULL;
+            p->wqnext = NULL;
             return;
         }
     }
@@ -64,12 +64,13 @@ static int find_cycle(thread_t *start, thread_t **path, int maxlen) {
 
 // Cetak siklus deadlock
 static void print_cycle(thread_t **path, int n) {
-    kprintf("  [deadlock] SIKLUS TERDETEKSI: ");
+    kprintf("  [deadlock] SIKLUS TERDETEKSI:\n");
     for (int i = 0; i < n; i++) {
         mutex_t *m = path[i]->wait_obj;
-        kprintf("T%d(%s) --menunggu %s--> ", path[i]->tid, path[i]->name, m->name);
+        thread_t *next = path[(i + 1) % n];
+        kprintf("    T%d(%s) --menunggu %s--> T%d(%s)\n", path[i]->tid, path[i]->name,
+                m->name, next->tid, next->name);
     }
-    kprintf("T%d(%s)\n", path[0]->tid, path[0]->name);
 }
 
 // Periksa semua thread untuk mencari deadlock

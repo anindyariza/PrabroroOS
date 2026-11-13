@@ -18,6 +18,7 @@
 #define VFS_ENOSPC  -4
 #define VFS_EINVAL  -5
 #define VFS_EFBIG   -6
+#define VFS_EEXT    -7
 
 // Info satu berkas
 typedef struct {

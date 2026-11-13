@@ -16,6 +16,7 @@ static thread_t *rq_head, *rq_tail;
 static int next_tid = 2;
 // 1 = tampilkan setiap perubahan status
 static int trace;
+static uint32_t trace_events;
 // Jumlah detak timer sejak boot (1 tick = 1 ms)
 static volatile uint32_t g_ticks;
 static uint32_t n_switches;
@@ -47,8 +48,16 @@ thread_t *thread_by_tid(int tid) {
 
 // Ubah status thread (dicetak jika trace aktif)
 static void set_state(thread_t *t, tstate_t s) {
-    if (trace) kprintf("  [sched] T%d %-9s: %s -> %s\n", t->tid, t->name, snames[t->state], snames[s]);
+    tstate_t old = t->state;
+    if (old == s) return;
+    /* Ubah state lebih dahulu, baru catat event agar trace dan snapshot ps
+       tidak pernah melihat status lama setelah transisi dinyatakan terjadi. */
     t->state = s;
+    if (trace) {
+        trace_events++;
+        kprintf("  [trace #%u tick=%u] T%d %-10s: %-10s -> %s\n",
+                trace_events, g_ticks, t->tid, t->name, snames[old], snames[s]);
+    }
 }
 
 // Masukkan thread ke akhir antrian
@@ -183,6 +192,10 @@ thread_t *thread_create(const char *name, void (*fn)(void *), void *arg) {
 // Siapkan thread idle (tid 0) dan thread shell (tid 1)
 void sched_init(void) {
     memset(table, 0, sizeof(table));
+    trace_events = 0;
+    g_ticks = 0;
+    n_switches = 0;
+    trace = 0;
     idle = create_internal("idle", idle_fn, NULL, 0, 0);
 
     thread_t *m = &table[1];
@@ -205,6 +218,8 @@ static void wake_joiners(thread_t *t) {
 // Thread selesai: jadi TERMINATED lalu pindah
 void thread_exit(int code) {
     irq_save();
+    /* Thread yang selesai normal juga tidak boleh meninggalkan mutex terkunci. */
+    mutex_release_all(current);
     current->exit_code = code;
     set_state(current, TS_TERMINATED);
     wake_joiners(current);
