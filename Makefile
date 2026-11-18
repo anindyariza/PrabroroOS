@@ -105,7 +105,7 @@ test-shell: | $(BUILD)
 	  -fno-stack-protector -fcf-protection=none -fno-tree-loop-distribute-patterns \
 	  -DSIM_USER -DSTACK_SIZE=65536 -Ikernel -o $(BUILD)/shell_sim tests/shell_sim.c kernel/shell.c \
 	  kernel/thread.c kernel/sync.c kernel/heap.c kernel/lib.c kernel/demos.c kernel/vfs.c \
-	  kernel/ramfs.c kernel/auth.c kernel/isr.S 2>/dev/null
+	  kernel/ramfs.c kernel/auth.c kernel/taskq.c kernel/isr.S 2>/dev/null
 	./$(BUILD)/shell_sim
 
 .PHONY: test-shell

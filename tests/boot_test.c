@@ -21,6 +21,7 @@ void sched_init(void) { }
 void sched_tick(void) { }
 void vfs_init(void) { }
 void auth_init(void) { }
+void taskq_init(void) { }
 int vfs_create(const char *n, int u) { (void)n; (void)u; return 0; }
 int vfs_write(const char *n, const void *d, uint32_t l, int a, int u) { (void)n; (void)d; (void)a; (void)u; return (int)l; }
 int vfs_chmod(const char *n, int p, int u) { (void)n; (void)p; (void)u; return 0; }

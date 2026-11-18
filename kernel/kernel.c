@@ -7,6 +7,7 @@
 #include "vfs.h"
 #include "auth.h"
 #include "shell.h"
+#include "taskq.h"
 
 // Heap 2 MiB di alamat 4 MiB
 #define HEAP_BASE 0x00400000u
@@ -68,6 +69,8 @@ void kmain(void) {
     // Siapkan sistem berkas (kosong saat boot) dan daftar pengguna
     vfs_init();
     auth_init();
+    // Antrean tugas EDF dan thread penghitung mundur
+    taskq_init();
     // Izinkan interupsi, lalu masuk ke shell
     cpu_sti();
     shell_run();

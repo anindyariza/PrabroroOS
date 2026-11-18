@@ -9,6 +9,7 @@
 #include "demos.h"
 #include "lib.h"
 #include "arch.h"
+#include "taskq.h"
 
 // Batas panjang baris, jumlah argumen, dan ukuran penyangga berkas
 #define LINE_MAX 160
@@ -82,6 +83,7 @@ static const struct { const char *name, *desc; } groups[] = {
     { "umum",   "perintah dasar" },
     { "thread", "thread, status, dan penjadwal" },
     { "sync",   "sinkronisasi: race condition & deadlock" },
+    { "tugas",  "antrean tugas EDF (deadline terdekat didahulukan)" },
     { "memori", "alokator memori dinamis" },
     { "berkas", "sistem berkas (CRUD, izin)" },
     { "user",   "pengguna & hak akses" },
@@ -198,6 +200,10 @@ static void cmd_sleep(int argc, char **argv, const char *raw) {
 static void cmd_kill(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("kill <tid>"); return; }
+    if (atoi(argv[1]) == taskq_tid()) {
+        kprintf("Thread penghitung antrean tugas dilindungi (tidak boleh di-kill)\n");
+        return;
+    }
     int r = thread_kill(atoi(argv[1]));
     if (r == 0) kprintf("Thread %d dihentikan (TERMINATED)\n", atoi(argv[1]));
     else if (r == -2) kprintf("Thread ini tidak boleh dihentikan (shell/idle/diri sendiri)\n");
@@ -537,6 +543,92 @@ static void cmd_halt(int argc, char **argv, const char *raw) {
     for (;;) __asm__ volatile("hlt");
 }
 
+// Ubah teks angka menjadi nilai; gagal jika ada karakter selain 0-9 atau kosong
+static int parse_angka(const char *s, uint32_t *out) {
+    if (!*s) return 0;
+    uint32_t v = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        if (v > 100000) return 0;               // mencegah overflow; batas waktu dicek di taskq
+        v = v * 10 + (uint32_t)(*p - '0');
+    }
+    *out = v;
+    return 1;
+}
+
+// tambah <matkul> <hari> <jam> <menit> <keterangan>: validasi dulu, baru masuk antrean
+static void cmd_tambah(int argc, char **argv, const char *raw) {
+    if (argc < 6) {
+        need_args("tambah <matkul> <hari> <jam> <menit> <keterangan>");
+        kprintf("  contoh : tambah Algoritma 2 5 30 Tugas bab sorting\n");
+        kprintf("  matkul : satu kata (pakai _ untuk spasi), wajib diisi\n");
+        kprintf("  waktu  : hari, jam, menit berupa angka (jam 0-23, menit 0-59)\n");
+        kprintf("  keterangan : deskripsi tugas, wajib diisi\n");
+        return;
+    }
+    uint32_t hari, jam, menit;
+    if (!parse_angka(argv[2], &hari) || !parse_angka(argv[3], &jam) || !parse_angka(argv[4], &menit)) {
+        kprintf("tambah: hari, jam, dan menit harus berupa angka. Tugas TIDAK ditambahkan.\n");
+        return;
+    }
+    const char *ket = skip_words(raw, 5);
+    switch (taskq_add(argv[1], hari, jam, menit, ket)) {
+    case TQ_OK:
+        kprintf("Tugas ditambahkan ke antrean. Ketik 'semua antrean' untuk melihat urutannya.\n");
+        break;
+    case TQ_E_KOSONG:
+        kprintf("tambah: mata kuliah dan keterangan wajib diisi. Tugas TIDAK ditambahkan.\n");
+        break;
+    case TQ_E_PANJANG:
+        kprintf("tambah: teks terlalu panjang (mata kuliah maks 23, keterangan maks 95 karakter).\n");
+        break;
+    case TQ_E_WAKTU:
+        kprintf("tambah: waktu tidak valid (hari 0-24, jam 0-23, menit 0-59, minimal 1 menit). TIDAK ditambahkan.\n");
+        break;
+    case TQ_E_OOM:
+        kprintf("OUT OF MEMORY: tugas tidak dapat ditambahkan. Kernel tetap berjalan.\n");
+        break;
+    default:
+        kprintf("tambah: gagal (kode tidak dikenal)\n");
+    }
+}
+
+// semua antrean: daftar tugas aktif berurutan deadline
+static void cmd_semua(int argc, char **argv, const char *raw) {
+    (void)raw;
+    if (argc < 2 || strcmp(argv[1], "antrean") != 0) { need_args("semua antrean"); return; }
+    taskq_list();
+}
+
+// selesai <nomor>: hapus tugas dari antrean dan bebaskan memorinya
+static void cmd_selesai(int argc, char **argv, const char *raw) {
+    (void)raw;
+    if (argc < 2) { need_args("selesai <nomor_tugas>   (lihat nomornya dengan: semua antrean)"); return; }
+    uint32_t n;
+    if (!parse_angka(argv[1], &n)) { kprintf("selesai: nomor tugas harus berupa angka\n"); return; }
+    if (taskq_finish(n) != TQ_OK) kprintf("selesai: tugas nomor %u tidak ada di antrean\n", n);
+}
+
+// meminfo / memori: pemantau heap dengan progress bar (dibaca langsung dari alokator)
+static void cmd_meminfo(int argc, char **argv, const char *raw) {
+    (void)argc; (void)argv; (void)raw;
+    heap_stats_t s;
+    heap_get_stats(&s);
+    uint32_t total = (uint32_t)s.total, used = (uint32_t)s.used, bebas = (uint32_t)s.free_bytes;
+    uint32_t pct10 = total ? (used * 1000u) / total : 0;          // persen x10 (satu desimal)
+    uint32_t isi = total ? (used * 40u) / total : 0;
+    char bar[41];
+    for (int i = 0; i < 40; i++) bar[i] = (uint32_t)i < isi ? '#' : '.';
+    bar[40] = 0;
+    kprintf("Total Memori Heap : %u KB (%u byte)\n", total / 1024, total);
+    kprintf("Memori Terpakai   : %u byte\n", used);
+    kprintf("Memori Tersedia   : %u byte\n", bebas);
+    kprintf("Penggunaan        : %u.%u%%  [%s]\n", pct10 / 10, pct10 % 10, bar);
+    kprintf("Tugas aktif       : %d  (lihat: semua antrean)\n", taskq_count());
+    kprintf("Statistik         : alokasi=%u, free=%u, OOM=%u, integritas=%s\n",
+            s.allocs, s.frees, s.failed, heap_check() == 0 ? "OK" : "RUSAK");
+}
+
 // Tabel semua perintah
 static const cmd_t cmds[] = {
     { "help", "umum", "help [kelompok|perintah] bantuan", 0, cmd_help },
@@ -560,6 +652,11 @@ static const cmd_t cmds[] = {
     { "malloc", "memori", "malloc <byte> alokasi memori", 0, cmd_malloc },
     { "free", "memori", "free <slot> bebaskan memori", 0, cmd_free },
     { "memtest", "memori", "uji alokator + Out of Memory", 0, cmd_memtest },
+    { "memori", "memori", "memori: total, terpakai, tersedia, progress bar (real-time)", 0, cmd_meminfo },
+    { "meminfo", "memori", "meminfo: alias dari memori", 0, cmd_meminfo },
+    { "tambah", "tugas", "tambah <matkul> <hari> <jam> <menit> <keterangan> tugas baru", 0, cmd_tambah },
+    { "semua", "tugas", "semua antrean daftar tugas urut deadline terdekat", 0, cmd_semua },
+    { "selesai", "tugas", "selesai <nomor> tandai tugas selesai, memori dibebaskan", 0, cmd_selesai },
     { "ls", "berkas", "daftar berkas", 0, cmd_ls },
     { "create", "berkas", "create <nama.txt> buat berkas kosong (.txt saja)", 0, cmd_create },
     { "write", "berkas", "write <nama.txt> <teks> tulis/ganti isi (.txt saja)", 0, cmd_write },

@@ -11,6 +11,8 @@ OS ini dijalankan di QEMU dan punya shell (CLI) sendiri.
 - Mutex dan semaphore, demo race condition
 - Deteksi dan penanganan deadlock
 - Alokator memori dinamis (aman saat Out of Memory)
+- Antrean tugas EDF (Earliest Deadline First) dengan countdown otomatis
+- Pemantau memori heap dengan progress bar (`memori`)
 - Sistem berkas di RAM (buat, baca, ubah, hapus)
 - Pengguna dan hak akses berkas
 
@@ -46,7 +48,8 @@ Ketik `help` di dalam OS untuk melihat daftar perintah. Perintah dikelompokkan:
     umum    help about clear echo uptime
     thread  ps sched threads trace sleep kill
     sync    race synctest deadlock
-    memori  mem memmap memslots malloc free memtest
+    tugas   tambah semua selesai
+    memori  memori meminfo mem memmap memslots malloc free memtest
     berkas  ls create write append cat rm stat chmod chown fstest
     user    whoami users su acltest adduser deluser rename passwd
     sistem  selftest reboot halt
@@ -302,6 +305,39 @@ Kode yang sama bisa dikompilasi dalam tiga mode (diatur dengan macro `HOST_TEST`
 | `make run`, `make run-serial`, `make run-floppy` | Menjalankan di QEMU: dengan jendela, lewat terminal, atau sebagai disket. |
 | `make clean` | Menghapus hasil build. |
 
+## Antrean tugas (EDF) dan pemantau memori
+
+Antrean tugas menyimpan tugas dengan urutan deadline terdekat didahulukan (EDF), bukan FIFO.
+
+    tambah <matkul> <hari> <jam> <menit> <keterangan>
+    semua antrean
+    selesai <nomor>
+
+- `tambah` wajib mengisi mata kuliah (satu kata, gunakan `_` untuk spasi), waktu berupa
+  tiga angka `hari jam menit` (jam 0-23, menit 0-59, total 1 menit sampai 24 hari), dan
+  keterangan. Jika ada yang kosong atau tidak valid, tugas tidak masuk antrean.
+- Setiap tugas dialokasikan dengan `kmalloc`. Tugas yang habis (countdown mencapai
+  `0d 0h 0m`) atau diselesaikan dengan `selesai` dilepas dan memorinya dibebaskan dengan
+  `kfree`.
+- Countdown dijalankan oleh thread `taskq` yang memeriksa antrean setiap 100 ms, dengan
+  akses antrean dilindungi mutex. Thread ini tidak bisa dihentikan dengan `kill`.
+- Waktu sisa dibulatkan ke atas per menit, sehingga `0d 0h 0m` hanya muncul saat tugas
+  sudah habis.
+- Batas: tugas maksimal 24 hari, karena selisih deadline harus muat dalam 32 bit.
+
+`memori` (alias `meminfo`) menampilkan total heap, memori terpakai, memori tersedia,
+persentase, progress bar, dan jumlah tugas aktif. Nilainya dibaca langsung dari alokator
+setiap kali perintah dijalankan.
+
+Contoh alur demo:
+
+    root@prabroro:# memori
+    root@prabroro:# tambah Algoritma 2 5 30 Tugas bab sorting
+    root@prabroro:# tambah Basis_Data 0 0 1 Quiz singkat
+    root@prabroro:# semua antrean
+    root@prabroro:# memori             # used bertambah karena kmalloc
+    root@prabroro:# selesai 1          # Basis_Data dihapus, memori dibebaskan
+
 ## Mengapa memakai mutex dan semaphore
 
 Penjadwal PrabroroOS bersifat preemptive: timer menginterupsi setiap 5 ms dan bisa
@@ -367,6 +403,7 @@ Berkas di `kernel/`:
 | `lib.c`, `lib.h` | Fungsi string, memori, dan printf |
 | `shell.c`, `shell.h` | Shell (CLI) dan tabel perintah |
 | `demos.c`, `demos.h` | Demo dan uji otomatis yang dipanggil dari shell |
+| `taskq.c`, `taskq.h` | Antrean tugas EDF dan thread penghitung mundur |
 | `linker.ld` | Peta memori kernel |
 
 Berkas di `tests/`: `host_test.c`, `sim.c`, `shell_sim.c`, `console_test.c`,
