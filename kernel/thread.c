@@ -18,7 +18,17 @@ static int next_tid = 2;
 static int trace;
 static uint32_t trace_events;
 // Jumlah detak timer sejak boot (1 tick = 1 ms)
-static volatile uint32_t g_ticks;
+static volatile uint32_t g_ticks;             // jam sistem dalam ms (sleep dan deadline memakai ini)
+static uint32_t pit_hitung;                    // jumlah IRQ timer sejak boot
+static uint32_t sub_dasar;                     // pit_hitung saat pergantian detik RTC terakhir
+static uint32_t rtc_detik_total;               // pergantian detik RTC sejak boot
+static int rtc_aktif, rtc_terakhir;
+
+#ifdef SIM_USER
+static int rtc_baca(void) { return -1; }       // simulator Linux tidak memakai RTC
+#else
+static int rtc_baca(void) { return rtc_detik(); }
+#endif
 static uint32_t n_switches;
 
 // Nama status untuk ditampilkan
@@ -28,6 +38,17 @@ const char *tstate_name(tstate_t s) { return snames[s]; }
 
 // Jumlah tick sejak boot
 uint32_t get_ticks(void) { return g_ticks; }
+
+static volatile int g_quantum = QUANTUM_TICKS;
+int  sched_get_quantum(void) { return g_quantum; }
+void sched_set_quantum(int t) { if (t > 0) g_quantum = t; }
+
+// Info sinkronisasi: selisih = seberapa jauh timer IRQ tertinggal dari jam RTC (ms)
+void sched_rtc_info(int *aktif, uint32_t *detik, int32_t *selisih_ms) {
+    *aktif = rtc_aktif;
+    *detik = rtc_detik_total;
+    *selisih_ms = (int32_t)g_ticks - (int32_t)pit_hitung;
+}
 // Jumlah context switch sejak boot
 uint32_t sched_switches(void) { return n_switches; }
 // Nyalakan atau matikan trace status
@@ -96,7 +117,7 @@ static void switch_to_next(void) {
         return;
     }
     set_state(next, TS_RUNNING);
-    next->quantum_left = QUANTUM_TICKS;
+    next->quantum_left = g_quantum;
     current = next;
     n_switches++;
     // Tukar stack. Baris sesudahnya baru jalan saat thread ini dijadwalkan lagi
@@ -194,6 +215,11 @@ void sched_init(void) {
     memset(table, 0, sizeof(table));
     trace_events = 0;
     g_ticks = 0;
+    pit_hitung = 0;
+    sub_dasar = 0;
+    rtc_detik_total = 0;
+    rtc_terakhir = rtc_baca();
+    rtc_aktif = rtc_terakhir >= 0;
     n_switches = 0;
     trace = 0;
     idle = create_internal("idle", idle_fn, NULL, 0, 0);
@@ -204,7 +230,7 @@ void sched_init(void) {
     m->tid = 1;
     strcpy(m->name, "shell");
     m->state = TS_RUNNING;
-    m->quantum_left = QUANTUM_TICKS;
+    m->quantum_left = g_quantum;
     current = m;
 }
 
@@ -291,7 +317,25 @@ void thread_reap(void) {
 
 // Dipanggil tiap 1 ms oleh timer: bangunkan yang tidur, cek jatah waktu
 void sched_tick(void) {
-    g_ticks++;
+    pit_hitung++;
+    // Cek RTC tiap 10 ms: setiap pergantian detik RTC, mulai hitung sub-detik dari nol
+    if (rtc_aktif && (pit_hitung % 10) == 0) {
+        int s = rtc_baca();
+        if (s >= 0 && s != rtc_terakhir) {
+            rtc_detik_total += (uint32_t)((s - rtc_terakhir + 60) % 60);
+            rtc_terakhir = s;
+            sub_dasar = pit_hitung;
+        }
+    }
+    if (rtc_aktif) {
+        // Jam = detik RTC * 1000 + sub-detik dari timer (dibatasi 999). Tidak pernah mundur.
+        uint32_t sub = pit_hitung - sub_dasar;
+        if (sub > 999) sub = 999;
+        uint32_t jam = rtc_detik_total * 1000u + sub;
+        if ((int32_t)(jam - g_ticks) > 0) g_ticks = jam;
+    } else {
+        g_ticks = pit_hitung;
+    }
     for (int i = 0; i < MAX_THREADS; i++) {
         thread_t *t = &table[i];
         if (t->state == TS_WAITING && t->wait_kind == WAIT_SLEEP && (int32_t)(g_ticks - t->wake_tick) >= 0)
@@ -311,7 +355,7 @@ void sched_tick(void) {
             rq_enqueue(current);
             switch_to_next();
         } else {
-            current->quantum_left = QUANTUM_TICKS;
+            current->quantum_left = g_quantum;
         }
     }
 }

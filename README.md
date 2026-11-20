@@ -5,16 +5,19 @@ OS ini dijalankan di QEMU dan punya shell (CLI) sendiri.
 
 ## Fitur
 
-- Bootloader sendiri dan CLI dengan logo ASCII
-- Thread dengan status NEW, READY, RUNNING, WAITING, TERMINATED
-- Penjadwal Round Robin preemptive (quantum 5 ms)
-- Mutex dan semaphore, demo race condition
-- Deteksi dan penanganan deadlock
-- Alokator memori dinamis (aman saat Out of Memory)
-- Antrean tugas EDF (Earliest Deadline First) dengan countdown otomatis
-- Pemantau memori heap dengan progress bar (`memori`)
-- Sistem berkas di RAM (buat, baca, ubah, hapus)
-- Pengguna dan hak akses berkas
+PrabroroOS adalah OS yang difokuskan pada satu aplikasi: antrean tugas kuliah. Semua
+komponen kernel (thread, penjadwal, sinkronisasi, heap, berkas, dan hak akses) dipakai
+lewat fitur antrean:
+
+- Setiap tugas dijalankan sebagai thread sendiri dengan status NEW, READY, RUNNING,
+  WAITING, dan TERMINATED.
+- Penjadwal Round Robin preemptive (quantum 5 ms) dengan perpindahan konteks nyata.
+- Antrean tugas EDF (Earliest Deadline First): tugas dengan deadline terdekat di urutan 1.
+- Memori tiap tugas dialokasikan dengan `kmalloc` dan dibebaskan saat selesai atau habis.
+  Pemantau heap dengan progress bar (`memori`).
+- Simpan, muat, lihat, dan hapus antrean sebagai berkas di RAM (CRUD).
+- Kepemilikan tugas: pemilik atau root yang boleh mengubah atau menyelesaikan tugas.
+- Logo ASCII saat boot dan CLI sendiri.
 
 ## Cara menjalankan
 
@@ -45,17 +48,32 @@ Butuh Linux (atau WSL) dengan gcc, make, dan qemu:
 
 Ketik `help` di dalam OS untuk melihat daftar perintah. Perintah dikelompokkan:
 
-    umum    help about clear echo uptime
-    thread  ps sched threads trace sleep kill
-    sync    race synctest deadlock
-    tugas   tambah semua selesai
-    memori  memori meminfo mem memmap memslots malloc free memtest
-    berkas  ls create write append cat rm stat chmod chown fstest
-    user    whoami users su acltest adduser deluser rename passwd
-    sistem  selftest reboot halt
+    umum    help about clear echo uptime debug
+    tugas   tambah semua selesai ubah ps
+    berkas  simpan muat lihat hapus
+    memori  memori
+    user    whoami users su adduser* deluser* rename* passwd
+    sistem  reboot* halt*
+    debug   (perintah diagnostik lama, khusus root)
 
-Ketik `help <kelompok>` untuk rincian, misalnya `help berkas`.
-Perintah bertanda `*` di `help` hanya bisa dijalankan root.
+Perintah bertanda `*` hanya bisa dijalankan root. Perintah diagnostik lama disembunyikan
+di balik `debug <perintah>` dan juga khusus root.
+
+Contoh alur utama:
+
+    tambah Algoritma 2 5 30 Tugas bab sorting   # hari jam menit, lalu keterangan
+    semua antrean                                # urut deadline, dengan status thread
+    ps                                           # status tiap thread tugas
+    ubah 1 Tugas bab sorting dan heap            # hanya pemilik atau root
+    selesai 1                                    # hentikan thread, bebaskan memori
+    simpan antrean.txt                           # CRUD: create/update berkas
+    lihat antrean.txt                            # CRUD: read
+    muat antrean.txt                             # tambahkan tugas dari berkas
+    hapus antrean.txt                            # CRUD: delete
+    memori                                       # heap terpakai dan tersedia
+
+Format per baris berkas antrean: `matkul|menit|keterangan`. Perintah `muat` menambahkan
+tugas ke antrean (tidak mengganti), jadi memuat berkas yang sama dua kali akan menggandakan tugas.
 
 ## Pengguna
 
@@ -201,7 +219,7 @@ semaphore" di bawah.
 - Metadata allocator (`first`, header blok, rantai `next/prev`, dan statistik) diserialisasi
   dengan `irq_save`/`irq_restore`. Ini membuat operasi heap atomik terhadap preemption timer
   pada desain satu CPU. Isi payload yang dipakai bersama oleh beberapa thread tetap harus
-  dilindungi mutex/semaphore; uji `race` dan `deadlock` memperlihatkan hal tersebut.
+  dilindungi mutex/semaphore; kernel memakai mutex untuk melindungi data bersama antrean.
 - Aman saat memori habis: `kmalloc` mengembalikan `NULL` dan kernel tetap berjalan.
   `kfree` hanya menerima alamat awal payload dari blok yang valid, menolak pointer interior
   atau pointer di luar heap, dan mendeteksi double free.
@@ -261,22 +279,6 @@ sudah selesai, membaca satu baris (password tidak ditampilkan), memecahnya menja
 lalu menjalankannya. Baris maksimal 159 karakter. `reboot` mengirim sinyal reset lewat
 keyboard controller, `halt` mengirim sinyal mati ke QEMU lalu menghentikan CPU.
 
-### Demo dan uji otomatis di dalam OS
-
-| Perintah | Isi |
-|----------|-----|
-| `threads` | Uji lifecycle scheduler: membuat dua thread, memperlihatkan transisi trace, menguji sleep/join, lalu memverifikasi status TERMINATED. |
-| `ps [all]` | Snapshot status thread saat ini. `ps all` menampilkan seluruh slot termasuk UNUSED; kolom AKTIF menunjukkan ON/OFF dan alasan WAITING. |
-| `race [none\|mutex\|sem] [n]` | Dua thread menaikkan counter pada shared memory yang dialokasikan dari heap. Mode tanpa pengunci harus menunjukkan lost update; mutex/semaphore harus menghasilkan nilai tepat. |
-| `synctest` | Uji otomatis race, mutex, semaphore, dan pelepasan mutex saat thread exit tanpa pengguna harus menyiapkan skenario sendiri. |
-| `deadlock` | Dua thread mengunci objek shared-memory M1/M2 dengan urutan berlawanan. Siklus dideteksi, korban dihentikan, mutex dilepas, lalu thread lain menyelesaikan tugas. Statistik heap dan isi dua objek memori ditampilkan sebelum, saat, dan setelah recovery. |
-| `deadlock fix` | Kedua thread mengunci dua objek memori dengan urutan sama (lock ordering), lalu memverifikasi bahwa tidak ada siklus. |
-| `selftest` | Menjalankan pengujian terintegrasi thread/scheduler, race + mutex + semaphore, deadlock/recovery, lock ordering, dan heap. |
-| `memtest` | Alokasi blok 64 KB sampai Out of Memory, minta ~2 GB (harus NULL), cek isi memori, free blok ganjil lalu sisanya (uji coalescing), uji double free dan pointer sembarang. Hasil PASS atau FAIL. |
-| `fstest` | Uji create, read, update (timpa dan tambah), dan delete berkas. |
-| `acltest` | Uji hak akses sebagai root dan sebagai pengguna biasa. Perlu minimal satu pengguna selain root. |
-| `malloc`, `free`, `memslots`, `memmap` | Alokasi dan pembebasan memori secara manual, lalu melihat petanya (16 slot). |
-
 ### Library kernel
 
 Kernel tidak memakai libc. Fungsi `memset`, `memcpy`, `memmove`, `memcmp`, `strlen`,
@@ -296,7 +298,6 @@ Kode yang sama bisa dikompilasi dalam tiga mode (diatur dengan macro `HOST_TEST`
 | Target | Fungsi |
 |--------|--------|
 | `make test` | Uji unit di komputer biasa: printf, heap, VFS, izin, dan pengguna. |
-| `make sim` | Menjalankan penjadwal dan demo asli sebagai program Linux 32-bit (sinyal SIGALRM berperan sebagai interupsi timer). |
 | `make test-shell` | Menguji shell dengan input otomatis. |
 | `make test-console` | Menguji scroll, auto-wrap teks panjang, Backspace pada batas baris, dan Enter setelah baris tepat 80 kolom (AddressSanitizer dan UBSan). |
 | `make test-kbd` | Menguji tombol PageUp, PageDown, dan panah. |
@@ -307,43 +308,47 @@ Kode yang sama bisa dikompilasi dalam tiga mode (diatur dengan macro `HOST_TEST`
 
 ## Antrean tugas (EDF) dan pemantau memori
 
-Antrean tugas menyimpan tugas dengan urutan deadline terdekat didahulukan (EDF), bukan FIFO.
-
-    tambah <matkul> <hari> <jam> <menit> <keterangan>
-    semua antrean
-    selesai <nomor>
-
 - `tambah` wajib mengisi mata kuliah (satu kata, gunakan `_` untuk spasi), waktu berupa
   tiga angka `hari jam menit` (jam 0-23, menit 0-59, total 1 menit sampai 24 hari), dan
   keterangan. Jika ada yang kosong atau tidak valid, tugas tidak masuk antrean.
-- Setiap tugas dialokasikan dengan `kmalloc`. Tugas yang habis (countdown mencapai
-  `0d 0h 0m`) atau diselesaikan dengan `selesai` dilepas dan memorinya dibebaskan dengan
-  `kfree`.
-- Countdown dijalankan oleh thread `taskq` yang memeriksa antrean setiap 100 ms, dengan
-  akses antrean dilindungi mutex. Thread ini tidak bisa dihentikan dengan `kill`.
-- Waktu sisa dibulatkan ke atas per menit, sehingga `0d 0h 0m` hanya muncul saat tugas
-  sudah habis.
-- Batas: tugas maksimal 24 hari, karena selisih deadline harus muat dalam 32 bit.
+- Setiap tugas punya thread `tgsN` yang bangun berkala (WAITING) untuk memeriksa sisa waktu.
+  Saat habis, thread berakhir (TERMINATED), tugas dilepas dari antrean, dan memorinya
+  dibebaskan. `selesai` menghentikan thread lewat `thread_kill`.
+- Waktu sisa dibulatkan ke atas per menit, sehingga `0d 0h 0m` hanya muncul saat tugas habis.
+- Jam OS mengikuti RTC (jam CMOS) per detik. Interupsi timer hanya mengisi sub-detik, sehingga
+  hitung mundur tetap sesuai waktu nyata meskipun emulator sedang lambat. Akurasinya sekitar
+  ±1 detik, dan jam tidak pernah mundur. `uptime` menampilkan selisih timer terhadap RTC.
+- Batas: 24 tugas aktif, dan 24 hari per tugas (selisih deadline harus muat dalam 32 bit).
+- Setiap tugas menyimpan uid pembuatnya. Percobaan mengubah atau menyelesaikan tugas milik
+  orang lain ditolak dan dicatat dengan pesan `[AKSES DITOLAK]`.
 
-`memori` (alias `meminfo`) menampilkan total heap, memori terpakai, memori tersedia,
+`memori` menampilkan total heap, memori terpakai, memori tersedia,
 persentase, progress bar, dan jumlah tugas aktif. Nilainya dibaca langsung dari alokator
 setiap kali perintah dijalankan.
 
-Contoh alur demo:
+## Pengujian lewat antrean tugas (khusus root)
 
-    root@prabroro:# memori
-    root@prabroro:# tambah Algoritma 2 5 30 Tugas bab sorting
-    root@prabroro:# tambah Basis_Data 0 0 1 Quiz singkat
-    root@prabroro:# semua antrean
-    root@prabroro:# memori             # used bertambah karena kmalloc
-    root@prabroro:# selesai 1          # Basis_Data dihapus, memori dibebaskan
+Race condition, mutex, dan deadlock diuji lewat fitur antrean, bukan lewat skenario terpisah.
+Perintah `antrean` hanya bisa dijalankan root (`su`). Mode default setiap boot: kunci ON
+dan urutan normal.
+
+    antrean status                 # mode kunci, urutan, dan pemeriksaan konsistensi
+    antrean kunci on|off           # OFF membuat penghitung nomor tanpa pengunci
+    antrean urutan normal|terbalik # TERBALIK membuat operasi selesai mengambil kunci berlawanan
+    antrean uji race [n]           # dua thread membuat n tugas uji (default 100)
+    antrean uji mutex              # pemilik menahan kunci, penunggu berstatus WAITING
+    antrean uji deadlock           # dua operasi bertingkat, deadlock bila urutan terbalik
+    antrean uji oom                # isi heap sampai penuh, tambah tugas harus ditolak, lalu bebaskan
+
+Contoh: `antrean kunci off`, lalu `antrean uji race 200` menampilkan nomor ganda.
+`antrean kunci on` mengembalikan kondisi aman. Tugas uji dihapus otomatis setelah setiap uji.
 
 ## Mengapa memakai mutex dan semaphore
 
 Penjadwal PrabroroOS bersifat preemptive: timer menginterupsi setiap 5 ms dan bisa
 memindahkan CPU ke thread lain di tengah sebuah operasi. Akibatnya, dua thread yang
-mengubah data bersama bisa saling menimpa (race condition). Perintah `race` memperlihatkan
-hal ini: dua thread masing-masing menaikkan satu counter bersama, dengan langkah
+mengubah data bersama bisa saling menimpa (race condition). Tanpa pengunci, hal ini bisa
+terjadi: dua thread masing-masing menaikkan satu counter bersama, dengan langkah
 baca-ubah-tulis. Tanpa pengunci, sebagian kenaikan hilang. Dengan mutex atau semaphore,
 hasilnya selalu tepat.
 
@@ -358,23 +363,19 @@ Keduanya dipakai karena perannya berbeda:
 | | Mutex | Semaphore |
 |---|---|---|
 | Punya pemilik (owner) | Ya | Tidak, hanya penghitung izin |
-| Dipakai di | `race mutex`, `deadlock` | `race sem` (semaphore biner) |
+| Dipakai di | Antrean tugas (`kunci`) | Tidak dipakai |
 | Ikut deteksi deadlock | Ya (status WAIT_MUTEX) | Tidak |
 | Dilepas otomatis saat thread di-`kill` | Ya | Tidak |
 | Peringatan jika di-unlock thread lain | Ya | Tidak berlaku |
 
 Karena mutex tahu siapa pemiliknya, kernel bisa menelusuri "thread ini menunggu mutex
 milik siapa" dan menemukan siklus saling menunggu (deadlock). Hal yang sama tidak bisa
-dilakukan pada semaphore karena tidak ada konsep pemilik. Itu sebabnya demo `deadlock`
-memakai mutex: thread A mengunci M1 lalu M2, thread B mengunci M2 lalu M1. Setelah
+dilakukan pada semaphore karena tidak ada konsep pemilik. Itu sebabnya mutex
+lebih cocok untuk deteksi deadlock: thread A mengunci M1 lalu M2, thread B mengunci M2 lalu M1. Setelah
 siklus terdeteksi, kernel menghentikan satu thread korban, mutex miliknya dilepas, dan
-thread lain bisa menyelesaikan tugasnya. Pencegahannya (`deadlock fix`) memakai urutan
-kunci yang sama di kedua thread.
+thread lain bisa menyelesaikan tugasnya. Pencegahan deadlock dilakukan dengan urutan kunci yang sama di semua thread.
 
-Catatan: pada demo `race sem`, semaphore dipakai dengan hitungan awal 1 sehingga
-perilakunya sama dengan mutex. Semaphore juga cocok untuk kebutuhan lain, misalnya
-pemberian sinyal antar thread atau membatasi jumlah sumber daya yang boleh dipakai
-bersamaan, tetapi pola itu belum didemokan di OS ini.
+Catatan: semaphore tersedia di kernel (`sem_wait`, `sem_post`) tetapi belum dipakai antrean.
 
 ## Isi folder
 
@@ -402,13 +403,12 @@ Berkas di `kernel/`:
 | `keyboard.c` | Driver keyboard PS/2 |
 | `lib.c`, `lib.h` | Fungsi string, memori, dan printf |
 | `shell.c`, `shell.h` | Shell (CLI) dan tabel perintah |
-| `demos.c`, `demos.h` | Demo dan uji otomatis yang dipanggil dari shell |
+| `diag.c`, `diag.h` | Tampilan diagnostik: tabel thread (`ps`) dan statistik heap |
 | `taskq.c`, `taskq.h` | Antrean tugas EDF dan thread penghitung mundur |
 | `linker.ld` | Peta memori kernel |
 
-Berkas di `tests/`: `host_test.c`, `sim.c`, `shell_sim.c`, `console_test.c`,
-`kbd_test.c`, `boot_test.c`, dan `bootloader_test.py` (dijalankan lewat target
-`make test*` dan `make sim`).
+Berkas di `tests/`: `host_test.c`, `shell_sim.c`, `console_test.c`,
+`kbd_test.c`, `boot_test.c`, dan `bootloader_test.py` (dijalankan lewat target `make test*`).
 
 ## Catatan
 

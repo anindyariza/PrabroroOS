@@ -82,15 +82,6 @@ test: | $(BUILD)
 
 .PHONY: test
 
-# Jalankan scheduler dan demo asli sebagai program Linux 32-bit
-sim: | $(BUILD)
-	$(CC) -m32 -static -nostdlib -ffreestanding -fno-pie -no-pie -O2 -march=i586 -fno-builtin \
-	  -fno-stack-protector -fcf-protection=none -fno-tree-loop-distribute-patterns \
-	  -DSIM_USER -DSTACK_SIZE=65536 -Ikernel -o $(BUILD)/sim tests/sim.c kernel/thread.c kernel/sync.c \
-	  kernel/heap.c kernel/lib.c kernel/demos.c kernel/vfs.c kernel/ramfs.c kernel/auth.c kernel/isr.S 2>/dev/null
-	./$(BUILD)/sim
-
-.PHONY: sim
 
 # Uji scroll layar
 test-console: | $(BUILD)
@@ -104,8 +95,8 @@ test-shell: | $(BUILD)
 	$(CC) -m32 -static -nostdlib -ffreestanding -fno-pie -no-pie -O2 -march=i586 -fno-builtin \
 	  -fno-stack-protector -fcf-protection=none -fno-tree-loop-distribute-patterns \
 	  -DSIM_USER -DSTACK_SIZE=65536 -Ikernel -o $(BUILD)/shell_sim tests/shell_sim.c kernel/shell.c \
-	  kernel/thread.c kernel/sync.c kernel/heap.c kernel/lib.c kernel/demos.c kernel/vfs.c \
-	  kernel/ramfs.c kernel/auth.c kernel/taskq.c kernel/isr.S 2>/dev/null
+	  kernel/thread.c kernel/sync.c kernel/heap.c kernel/lib.c kernel/diag.c kernel/vfs.c \
+	  kernel/ramfs.c kernel/auth.c kernel/taskq.c kernel/demo.c kernel/isr.S 2>/dev/null
 	./$(BUILD)/shell_sim
 
 .PHONY: test-shell

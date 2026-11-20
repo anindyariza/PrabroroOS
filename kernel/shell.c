@@ -6,10 +6,11 @@
 #include "heap.h"
 #include "vfs.h"
 #include "auth.h"
-#include "demos.h"
+#include "diag.h"
 #include "lib.h"
 #include "arch.h"
 #include "taskq.h"
+#include "demo.h"
 
 // Batas panjang baris, jumlah argumen, dan ukuran penyangga berkas
 #define LINE_MAX 160
@@ -81,40 +82,70 @@ static void need_args(const char *usage) { kprintf("Penggunaan: %s\n", usage); }
 // Daftar kelompok untuk perintah help
 static const struct { const char *name, *desc; } groups[] = {
     { "umum",   "perintah dasar" },
-    { "thread", "thread, status, dan penjadwal" },
-    { "sync",   "sinkronisasi: race condition & deadlock" },
-    { "tugas",  "antrean tugas EDF (deadline terdekat didahulukan)" },
-    { "memori", "alokator memori dinamis" },
-    { "berkas", "sistem berkas (CRUD, izin)" },
-    { "user",   "pengguna & hak akses" },
-    { "sistem", "reboot / matikan" },
+    { "tugas",  "antrean tugas (EDF, satu thread per tugas)" },
+    { "berkas", "simpan, muat, lihat, dan hapus antrean" },
+    { "memori", "pemantau heap" },
+    { "user",   "pengguna dan hak akses" },
+    { "sistem", "mulai ulang dan matikan" },
+    { "debug",  "diagnostik lama, khusus root (debug <perintah>)" },
     { NULL, NULL }
 };
 
-// Cetak nama perintah satu kelompok (bintang = khusus root)
-static void print_group_names(const char *g) {
-    for (const cmd_t *c = get_cmds(); c->name; c++)
-        if (strcmp(c->group, g) == 0) kprintf("%s%s ", c->name, c->root_only ? "*" : "");
+// Lebar layar teks dan indentasi daftar perintah di bawah nama kelompok
+#define HELP_LEBAR  78
+#define HELP_INDENT 10
+
+// Cetak n spasi
+static void cetak_spasi(int n) { while (n-- > 0) console_putc(' '); }
+
+// Cetak nama perintah satu kelompok, dibungkus agar tidak melewati lebar layar.
+// Tanda '*' menandai perintah khusus root.
+static void help_daftar(const char *group) {
+    int col = HELP_INDENT, di_baris = 0;
+    cetak_spasi(HELP_INDENT);
+    for (const cmd_t *c = get_cmds(); c->name; c++) {
+        if (strcmp(c->group, group) != 0) continue;
+        int lebar = (int)strlen(c->name) + (c->root_only ? 1 : 0);
+        int sambung = di_baris ? 2 : 0;
+        if (di_baris && col + sambung + lebar > HELP_LEBAR) {
+            kprintf("\n");
+            cetak_spasi(HELP_INDENT);
+            col = HELP_INDENT;
+            sambung = 0;
+        }
+        if (sambung) { kprintf("  "); col += 2; }
+        kprintf("%s%s", c->name, c->root_only ? "*" : "");
+        col += lebar;
+        di_baris = 1;
+    }
+    kprintf("\n");
 }
 
 // help: ringkasan, help <kelompok>, atau help <perintah>
 static void cmd_help(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) {
-        kprintf("Bantuan PrabroroOS. Ketik 'help <kelompok>' untuk rincian ('*' = hanya root)\n");
+        kprintf("Bantuan PrabroroOS. Ketik 'help <kelompok>' untuk rincian, atau 'help <perintah>'.\n");
+        kprintf("Tanda * berarti perintah khusus root.\n\n");
         for (int i = 0; groups[i].name; i++) {
-            kprintf("  %-7s ", groups[i].name);
-            print_group_names(groups[i].name);
+            char tag[16];
+            ksnprintf(tag, sizeof tag, "[%s]", groups[i].name);
+            kprintf("%-10s%s\n", tag, groups[i].desc);
+            help_daftar(groups[i].name);
             kprintf("\n");
         }
         return;
     }
     for (int i = 0; groups[i].name; i++) {
         if (strcmp(argv[1], groups[i].name) != 0) continue;
-        kprintf("[%s] %s\n", groups[i].name, groups[i].desc);
+        kprintf("[%s] %s\n\n", groups[i].name, groups[i].desc);
         for (const cmd_t *c = get_cmds(); c->name; c++)
             if (strcmp(c->group, groups[i].name) == 0)
-                kprintf("  %-9s%c %s\n", c->name, c->root_only ? '*' : ' ', c->help);
+{
+                char nama[16];
+                ksnprintf(nama, sizeof nama, "%s%s", c->name, c->root_only ? "*" : "");
+                kprintf("  %-10s%s\n", nama, c->help);
+            }
         return;
     }
     for (const cmd_t *c = get_cmds(); c->name; c++) {
@@ -149,6 +180,10 @@ static void cmd_uptime(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     uint32_t t = get_ticks(), s = t / TIMER_HZ;
     kprintf("Uptime: %u detik (%u tick, timer %d Hz)\n", s, t, TIMER_HZ);
+    int aktif; uint32_t detik; int32_t selisih;
+    sched_rtc_info(&aktif, &detik, &selisih);
+    if (aktif) kprintf("Jam: disinkron ke RTC (%u pergantian detik), timer IRQ tertinggal %d ms\n", detik, selisih);
+    else kprintf("Jam: RTC tidak tersedia, memakai timer IRQ saja\n");
 }
 
 // ps: snapshot thread; ps all juga menampilkan slot UNUSED
@@ -184,24 +219,14 @@ static void cmd_trace(int argc, char **argv, const char *raw) {
     kprintf("Catatan: trace = riwayat event; jalankan 'ps' untuk status terkini.\n");
 }
 
-// threads: demo dua thread
-static void cmd_threads(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_threads(); }
 
-// sleep: shell tidur sekian milidetik
-static void cmd_sleep(int argc, char **argv, const char *raw) {
-    (void)raw;
-    if (argc < 2) { need_args("sleep <ms>"); return; }
-    kprintf("shell tidur %d ms (status WAITING)...\n", atoi(argv[1]));
-    thread_sleep((uint32_t)atoi(argv[1]));
-    kprintf("bangun (status READY -> RUNNING)\n");
-}
 
 // kill: hentikan thread
 static void cmd_kill(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("kill <tid>"); return; }
-    if (atoi(argv[1]) == taskq_tid()) {
-        kprintf("Thread penghitung antrean tugas dilindungi (tidak boleh di-kill)\n");
+    if (taskq_owns_tid(atoi(argv[1]))) {
+        kprintf("Thread ini milik sebuah tugas. Gunakan 'selesai <nomor>' untuk menghentikannya.\n");
         return;
     }
     int r = thread_kill(atoi(argv[1]));
@@ -210,36 +235,8 @@ static void cmd_kill(int argc, char **argv, const char *raw) {
     else kprintf("Thread %d tidak ditemukan atau sudah selesai\n", atoi(argv[1]));
 }
 
-// race: demo race condition (tanpa dan dengan pengunci)
-static void cmd_race(int argc, char **argv, const char *raw) {
-    (void)raw;
-    int iters = 5000;
-    if (argc >= 3) iters = atoi(argv[2]);
-    if (argc < 2) { demo_race(0, iters); demo_race(1, iters); demo_race(2, iters); return; }
-    if (strcmp(argv[1], "none") == 0) demo_race(0, iters);
-    else if (strcmp(argv[1], "mutex") == 0) demo_race(1, iters);
-    else if (strcmp(argv[1], "sem") == 0) demo_race(2, iters);
-    else need_args("race [none|mutex|sem] [iterasi]\n  (tanpa argumen: bandingkan none, mutex, dan semaphore)");
-}
 
-// deadlock: uji deadlock + recovery atau pencegahan dengan lock ordering
-static void cmd_deadlock(int argc, char **argv, const char *raw) {
-    (void)raw;
-    if (argc > 1 && strcmp(argv[1], "fix") != 0) {
-        need_args("deadlock [fix]");
-        return;
-    }
-    demo_deadlock(argc >= 2);
-}
 
-static void cmd_synctest(int argc, char **argv, const char *raw) {
-    (void)argc; (void)argv; (void)raw;
-    demo_sync_test();
-}
-static void cmd_selftest(int argc, char **argv, const char *raw) {
-    (void)argc; (void)argv; (void)raw;
-    demo_selftest();
-}
 
 // Tabel pointer hasil malloc manual
 #define SLOTS 16
@@ -325,8 +322,6 @@ static void cmd_memslots(int argc, char **argv, const char *raw) {
     kprintf("%d dari %d slot terpakai, total %u byte\n", used, SLOTS, sum);
 }
 
-// memtest: uji alokator sampai kehabisan memori
-static void cmd_memtest(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_memtest(); }
 
 // Penyangga untuk membaca isi berkas
 static char fbuf[FILE_BUF + 1];
@@ -428,10 +423,6 @@ static void cmd_chown(int argc, char **argv, const char *raw) {
     report("chown", argv[2], vfs_chown(argv[2], u, auth_uid()));
 }
 
-// fstest: uji otomatis buat, baca, ubah, hapus
-static void cmd_fstest(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_fstest(); }
-// acltest: uji otomatis hak akses
-static void cmd_acltest(int argc, char **argv, const char *raw) { (void)argc; (void)argv; (void)raw; demo_acltest(); }
 
 // whoami: pengguna yang aktif
 static void cmd_whoami(int argc, char **argv, const char *raw) {
@@ -556,13 +547,30 @@ static int parse_angka(const char *s, uint32_t *out) {
     return 1;
 }
 
-// tambah <matkul> <hari> <jam> <menit> <keterangan>: validasi dulu, baru masuk antrean
+// Terjemahkan kode hasil antrean menjadi pesan untuk pengguna
+static void lapor_antrean(int r, const char *aksi) {
+    switch (r) {
+    case TQ_OK: break;
+    case TQ_E_KOSONG:    kprintf("%s: mata kuliah dan keterangan wajib diisi. Tidak ada perubahan.\n", aksi); break;
+    case TQ_E_PANJANG:   kprintf("%s: teks terlalu panjang (mata kuliah maks 23, keterangan maks 95 karakter).\n", aksi); break;
+    case TQ_E_WAKTU:     kprintf("%s: waktu tidak valid (hari 0-24, jam 0-23, menit 0-59, minimal 1 menit).\n", aksi); break;
+    case TQ_E_OOM:       kprintf("OUT OF MEMORY: %s gagal. Kernel tetap berjalan.\n", aksi); break;
+    case TQ_E_TIDAK_ADA: kprintf("%s: nomor tugas tidak ada di antrean.\n", aksi); break;
+    case TQ_E_IZIN:      kprintf("%s: izin ditolak. Hanya pemilik tugas atau root.\n", aksi); break;
+    case TQ_E_PENUH:     kprintf("%s: antrean penuh (maks %d tugas aktif).\n", aksi, TQ_MAX_TUGAS); break;
+    case TQ_E_THREAD:    kprintf("%s: thread tugas tidak tersedia. Coba lagi setelah ada tugas selesai.\n", aksi); break;
+    case TQ_E_FORMAT:    kprintf("%s: karakter '|' tidak diizinkan.\n", aksi); break;
+    default:             kprintf("%s: gagal (kode %d)\n", aksi, r);
+    }
+}
+
+// tambah <matkul> <hari> <jam> <menit> <keterangan>: validasi, lalu buat tugas (thread baru)
 static void cmd_tambah(int argc, char **argv, const char *raw) {
     if (argc < 6) {
         need_args("tambah <matkul> <hari> <jam> <menit> <keterangan>");
-        kprintf("  contoh : tambah Algoritma 2 5 30 Tugas bab sorting\n");
-        kprintf("  matkul : satu kata (pakai _ untuk spasi), wajib diisi\n");
-        kprintf("  waktu  : hari, jam, menit berupa angka (jam 0-23, menit 0-59)\n");
+        kprintf("  contoh     : tambah Algoritma 2 5 30 Tugas bab sorting\n");
+        kprintf("  matkul     : satu kata (pakai _ untuk spasi), wajib diisi\n");
+        kprintf("  waktu      : hari, jam, menit berupa angka (jam 0-23, menit 0-59)\n");
         kprintf("  keterangan : deskripsi tugas, wajib diisi\n");
         return;
     }
@@ -571,26 +579,9 @@ static void cmd_tambah(int argc, char **argv, const char *raw) {
         kprintf("tambah: hari, jam, dan menit harus berupa angka. Tugas TIDAK ditambahkan.\n");
         return;
     }
-    const char *ket = skip_words(raw, 5);
-    switch (taskq_add(argv[1], hari, jam, menit, ket)) {
-    case TQ_OK:
-        kprintf("Tugas ditambahkan ke antrean. Ketik 'semua antrean' untuk melihat urutannya.\n");
-        break;
-    case TQ_E_KOSONG:
-        kprintf("tambah: mata kuliah dan keterangan wajib diisi. Tugas TIDAK ditambahkan.\n");
-        break;
-    case TQ_E_PANJANG:
-        kprintf("tambah: teks terlalu panjang (mata kuliah maks 23, keterangan maks 95 karakter).\n");
-        break;
-    case TQ_E_WAKTU:
-        kprintf("tambah: waktu tidak valid (hari 0-24, jam 0-23, menit 0-59, minimal 1 menit). TIDAK ditambahkan.\n");
-        break;
-    case TQ_E_OOM:
-        kprintf("OUT OF MEMORY: tugas tidak dapat ditambahkan. Kernel tetap berjalan.\n");
-        break;
-    default:
-        kprintf("tambah: gagal (kode tidak dikenal)\n");
-    }
+    int r = taskq_add(argv[1], hari, jam, menit, skip_words(raw, 5), auth_uid());
+    if (r == TQ_OK) kprintf("Tugas ditambahkan ke antrean. Ketik 'semua antrean' untuk melihat urutannya.\n");
+    else lapor_antrean(r, "tambah");
 }
 
 // semua antrean: daftar tugas aktif berurutan deadline
@@ -600,17 +591,118 @@ static void cmd_semua(int argc, char **argv, const char *raw) {
     taskq_list();
 }
 
-// selesai <nomor>: hapus tugas dari antrean dan bebaskan memorinya
+// selesai <nomor>: hentikan thread tugas dan bebaskan memorinya (pemilik atau root)
 static void cmd_selesai(int argc, char **argv, const char *raw) {
     (void)raw;
     if (argc < 2) { need_args("selesai <nomor_tugas>   (lihat nomornya dengan: semua antrean)"); return; }
     uint32_t n;
     if (!parse_angka(argv[1], &n)) { kprintf("selesai: nomor tugas harus berupa angka\n"); return; }
-    if (taskq_finish(n) != TQ_OK) kprintf("selesai: tugas nomor %u tidak ada di antrean\n", n);
+    int r = taskq_finish(n, auth_uid());
+    if (r != TQ_OK) lapor_antrean(r, "selesai");
 }
 
-// meminfo / memori: pemantau heap dengan progress bar (dibaca langsung dari alokator)
-static void cmd_meminfo(int argc, char **argv, const char *raw) {
+// ubah <nomor> <keterangan>: ubah keterangan tugas (pemilik atau root)
+static void cmd_ubah(int argc, char **argv, const char *raw) {
+    (void)raw;
+    if (argc < 3) { need_args("ubah <nomor_tugas> <keterangan baru>"); return; }
+    uint32_t n;
+    if (!parse_angka(argv[1], &n)) { kprintf("ubah: nomor tugas harus berupa angka\n"); return; }
+    int r = taskq_edit(n, skip_words(raw, 2), auth_uid());
+    if (r == TQ_OK) kprintf("Keterangan tugas %u diubah\n", n);
+    else lapor_antrean(r, "ubah");
+}
+
+// Penyangga untuk menulis dan membaca antrean sebagai berkas
+static char tq_buf[4096];
+
+// simpan <nama.txt>: tulis antrean aktif ke RAMFS (CRUD: create/update)
+static void cmd_simpan(int argc, char **argv, const char *raw) {
+    (void)raw;
+    if (argc < 2) { need_args("simpan <nama.txt>"); return; }
+    int n = taskq_serialize(tq_buf, sizeof tq_buf);
+    if (n < 0) { kprintf("simpan: antrean terlalu besar untuk satu berkas\n"); return; }
+    int uid = auth_uid();
+    int r = vfs_write(argv[1], tq_buf, (uint32_t)n, 0, uid);
+    if (r == VFS_ENOENT) {
+        r = vfs_create(argv[1], uid);
+        if (r == VFS_OK) r = vfs_write(argv[1], tq_buf, (uint32_t)n, 0, uid);
+    }
+    if (r >= 0) kprintf("simpan '%s': %d byte, %d tugas aktif\n", argv[1], n, taskq_count());
+    else report("simpan", argv[1], r);
+}
+
+// muat <nama.txt>: baca berkas (CRUD: read) lalu tambahkan tugasnya ke antrean
+static void cmd_muat(int argc, char **argv, const char *raw) {
+    (void)raw;
+    if (argc < 2) { need_args("muat <nama.txt>   (format per baris: matkul|menit|keterangan)"); return; }
+    int uid = auth_uid();
+    int r = vfs_read(argv[1], tq_buf, sizeof tq_buf - 1, uid);
+    if (r < 0) { report("muat", argv[1], r); return; }
+    tq_buf[r] = 0;
+    int gagal = 0;
+    int masuk = taskq_load(tq_buf, (uint32_t)r, uid, &gagal);
+    kprintf("muat '%s': %d tugas dimasukkan, %d baris dilewati\n", argv[1], masuk, gagal);
+}
+
+// antrean: pengaturan dan pengujian antrean (khusus root)
+static void cmd_antrean(int argc, char **argv, const char *raw) {
+    (void)raw;
+    const char *pakai = "antrean status | kunci on|off | urutan normal|terbalik | uji race [n] | uji mutex | uji deadlock | uji oom";
+    if (argc < 2) { need_args(pakai); return; }
+    if (strcmp(argv[1], "status") == 0) { taskq_status(); return; }
+    if (strcmp(argv[1], "kunci") == 0 && argc >= 3) {
+        if (strcmp(argv[2], "on") == 0) { taskq_set_kunci(1); return; }
+        if (strcmp(argv[2], "off") == 0) { taskq_set_kunci(0); return; }
+    }
+    if (strcmp(argv[1], "urutan") == 0 && argc >= 3) {
+        if (strcmp(argv[2], "normal") == 0) { taskq_set_urutan(0); return; }
+        if (strcmp(argv[2], "terbalik") == 0) { taskq_set_urutan(1); return; }
+    }
+    if (strcmp(argv[1], "uji") == 0 && argc >= 3) {
+        if (strcmp(argv[2], "race") == 0) {
+            uint32_t n = 100;
+            if (argc >= 4) {
+                uint32_t v;
+                if (!parse_angka(argv[3], &v) || v == 0 || v > TQ_UJI_MAKS) {
+                    kprintf("antrean uji race: n harus 1-%d\n", TQ_UJI_MAKS);
+                    return;
+                }
+                n = v;
+            }
+            taskq_uji_race(n);
+            return;
+        }
+        if (strcmp(argv[2], "mutex") == 0) { taskq_uji_mutex(); return; }
+        if (strcmp(argv[2], "deadlock") == 0) { taskq_uji_deadlock(); return; }
+        if (strcmp(argv[2], "oom") == 0) { taskq_uji_oom(); return; }
+    }
+    need_args(pakai);
+}
+
+// debug <perintah>: jalankan perintah diagnostik lama (khusus root)
+static void cmd_debug(int argc, char **argv, const char *raw) {
+    if (auth_uid() != AUTH_ROOT_UID) {
+        kprintf("debug: izin ditolak. Perintah diagnostik hanya untuk root.\n");
+        return;
+    }
+    if (argc < 2) {
+        kprintf("Perintah diagnostik (khusus root). Pakai: debug <perintah>\n  ");
+        for (const cmd_t *c = get_cmds(); c->name; c++)
+            if (strcmp(c->group, "debug") == 0) kprintf("%s ", c->name);
+        kprintf("\n");
+        return;
+    }
+    for (const cmd_t *c = get_cmds(); c->name; c++) {
+        if (strcmp(c->group, "debug") == 0 && strcmp(c->name, argv[1]) == 0) {
+            c->fn(argc - 1, argv + 1, skip_words(raw, 1));
+            return;
+        }
+    }
+    kprintf("debug: '%s' tidak dikenal. Ketik 'debug' untuk daftar.\n", argv[1]);
+}
+
+// memori: pemantau heap dengan progress bar (dibaca langsung dari alokator)
+static void cmd_memori(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     heap_stats_t s;
     heap_get_stats(&s);
@@ -625,58 +717,108 @@ static void cmd_meminfo(int argc, char **argv, const char *raw) {
     kprintf("Memori Tersedia   : %u byte\n", bebas);
     kprintf("Penggunaan        : %u.%u%%  [%s]\n", pct10 / 10, pct10 % 10, bar);
     kprintf("Tugas aktif       : %d  (lihat: semua antrean)\n", taskq_count());
-    kprintf("Statistik         : alokasi=%u, free=%u, OOM=%u, integritas=%s\n",
-            s.allocs, s.frees, s.failed, heap_check() == 0 ? "OK" : "RUSAK");
+    uint32_t aktif = s.allocs >= s.frees ? s.allocs - s.frees : 0;
+    kprintf("Blok aktif        : %u blok (alokasi kumulatif=%u, dibebaskan=%u)\n",
+            aktif, s.allocs, s.frees);
+    kprintf("Kegagalan (OOM)   : %u kali\n", s.failed);
+    kprintf("Integritas heap   : %s\n", heap_check() == 0 ? "OK" : "RUSAK");
 }
 
-// Tabel semua perintah
+// demo race [none|mutex] [n] | demo deadlock [fix]: skenario terpisah
+static void cmd_demo(int argc, char **argv, const char *raw) {
+    (void)raw;
+    const char *pakai = "demo race [none|mutex] [n]  |  demo deadlock [fix]";
+    if (argc < 2) { need_args(pakai); return; }
+    if (strcmp(argv[1], "race") == 0) {
+        int kunci = argc >= 3 && strcmp(argv[2], "mutex") == 0;
+        uint32_t n = 1000;
+        int arg_n = kunci ? 3 : (argc >= 3 && strcmp(argv[2], "none") == 0 ? 3 : 2);
+        if (argc > arg_n) { uint32_t v; if (parse_angka(argv[arg_n], &v) && v > 0 && v <= 100000) n = v; }
+        demo_race(kunci, n);
+        return;
+    }
+    if (strcmp(argv[1], "deadlock") == 0) {
+        demo_deadlock(argc >= 3 && strcmp(argv[2], "fix") == 0);
+        return;
+    }
+    need_args(pakai);
+}
+
+// quantum [n]: lihat atau ubah quantum Round Robin (tick per giliran)
+static void cmd_quantum(int argc, char **argv, const char *raw) {
+    (void)raw;
+    if (argc < 2) {
+        kprintf("Quantum saat ini : %d tick = %d ms\n",
+                sched_get_quantum(), sched_get_quantum() * 1000 / TIMER_HZ);
+        kprintf("Pakai: quantum <tick>  (contoh: quantum 5, quantum 10, quantum 15)\n");
+        return;
+    }
+    uint32_t n;
+    if (!parse_angka(argv[1], &n) || n < 1 || n > 1000) {
+        kprintf("quantum: nilai harus 1-1000\n"); return;
+    }
+    int lama = sched_get_quantum();
+    sched_set_quantum((int)n);
+    kprintf("Quantum diubah: %d tick (%d ms) -> %d tick (%d ms)\n",
+            lama, lama * 1000 / TIMER_HZ, (int)n, (int)n * 1000 / TIMER_HZ);
+    kprintf("Efek: thread kini mendapat giliran CPU selama %d ms sebelum dipaksa berpindah.\n", (int)n * 1000 / TIMER_HZ);
+}
+
+// Tabel semua perintah. Entri 'debug' hanya bisa dijalankan lewat: debug <perintah>
 static const cmd_t cmds[] = {
     { "help", "umum", "help [kelompok|perintah] bantuan", 0, cmd_help },
     { "about", "umum", "tentang PrabroroOS", 0, cmd_about },
     { "clear", "umum", "bersihkan layar", 0, cmd_clear },
     { "echo", "umum", "cetak teks", 0, cmd_echo },
     { "uptime", "umum", "waktu sejak boot", 0, cmd_uptime },
-    { "ps", "thread", "ps [all] snapshot status thread (all menampilkan slot kosong)", 0, cmd_ps },
-    { "sched", "thread", "info penjadwal & statistik", 0, cmd_sched },
-    { "threads", "thread", "uji lifecycle scheduler + trace status thread", 0, cmd_threads },
-    { "trace", "thread", "trace on|off perubahan status thread", 1, cmd_trace },
-    { "sleep", "thread", "tidur <ms> (demo status WAITING)", 0, cmd_sleep },
-    { "kill", "thread", "kill <tid> hentikan thread", 1, cmd_kill },
-    { "race", "sync", "race [none|mutex|sem] [n] uji shared-memory", 0, cmd_race },
-    { "synctest", "sync", "uji otomatis race, mutex, dan semaphore", 0, cmd_synctest },
-    { "deadlock", "sync", "deadlock [fix] uji deadlock + recovery/lock ordering", 0, cmd_deadlock },
-    { "selftest", "sistem", "uji otomatis thread, sinkronisasi, deadlock, dan heap", 0, cmd_selftest },
-    { "mem", "memori", "statistik heap", 0, cmd_mem },
-    { "memmap", "memori", "memmap [all] peta blok heap", 0, cmd_memmap },
-    { "memslots", "memori", "memslots daftar slot hasil malloc", 0, cmd_memslots },
-    { "malloc", "memori", "malloc <byte> alokasi memori", 0, cmd_malloc },
-    { "free", "memori", "free <slot> bebaskan memori", 0, cmd_free },
-    { "memtest", "memori", "uji alokator + Out of Memory", 0, cmd_memtest },
-    { "memori", "memori", "memori: total, terpakai, tersedia, progress bar (real-time)", 0, cmd_meminfo },
-    { "meminfo", "memori", "meminfo: alias dari memori", 0, cmd_meminfo },
-    { "tambah", "tugas", "tambah <matkul> <hari> <jam> <menit> <keterangan> tugas baru", 0, cmd_tambah },
-    { "semua", "tugas", "semua antrean daftar tugas urut deadline terdekat", 0, cmd_semua },
-    { "selesai", "tugas", "selesai <nomor> tandai tugas selesai, memori dibebaskan", 0, cmd_selesai },
-    { "ls", "berkas", "daftar berkas", 0, cmd_ls },
-    { "create", "berkas", "create <nama.txt> buat berkas kosong (.txt saja)", 0, cmd_create },
-    { "write", "berkas", "write <nama.txt> <teks> tulis/ganti isi (.txt saja)", 0, cmd_write },
-    { "append", "berkas", "append <nama.txt> <teks> tambah isi (.txt saja)", 0, cmd_append },
-    { "cat", "berkas", "cat <nama.txt> baca berkas", 0, cmd_cat },
-    { "rm", "berkas", "rm <nama.txt> hapus berkas", 0, cmd_rm },
-    { "stat", "berkas", "stat <nama.txt> detail berkas", 0, cmd_stat },
-    { "chmod", "berkas", "chmod <OG> <nama.txt> ubah izin", 0, cmd_chmod },
-    { "chown", "berkas", "chown <user> <nama.txt> ganti pemilik", 1, cmd_chown },
-    { "fstest", "berkas", "uji otomatis CRUD berkas", 0, cmd_fstest },
+    { "debug", "umum", "debug <perintah> jalankan perintah diagnostik lama (khusus root)", 0, cmd_debug },
+
+    { "tambah", "tugas", "tambah <matkul> <hari> <jam> <menit> <keterangan>", 0, cmd_tambah },
+    { "semua", "tugas", "semua antrean: daftar tugas urut deadline terdekat", 0, cmd_semua },
+    { "selesai", "tugas", "selesai <nomor>: hentikan tugas (pemilik atau root)", 0, cmd_selesai },
+    { "ubah", "tugas", "ubah <nomor> <keterangan>: ubah keterangan (pemilik atau root)", 0, cmd_ubah },
+    { "ps", "tugas", "ps [all]: status thread tiap tugas", 0, cmd_ps },
+    { "antrean", "tugas", "antrean status|kunci on|off|urutan normal|terbalik|uji race|mutex|deadlock|oom", 1, cmd_antrean },
+
+    { "simpan", "berkas", "simpan <nama.txt>: tulis antrean ke berkas", 0, cmd_simpan },
+    { "muat", "berkas", "muat <nama.txt>: baca tugas dari berkas", 0, cmd_muat },
+    { "lihat", "berkas", "lihat <nama.txt>: baca isi berkas", 0, cmd_cat },
+    { "hapus", "berkas", "hapus <nama.txt>: hapus berkas", 0, cmd_rm },
+
+
+    { "memori", "memori", "memori: total, terpakai, tersedia, progress bar", 0, cmd_memori },
+
     { "whoami", "user", "pengguna aktif", 0, cmd_whoami },
     { "users", "user", "daftar pengguna", 0, cmd_users },
     { "su", "user", "su [user] ganti pengguna", 0, cmd_su },
-    { "acltest", "user", "uji otomatis hak akses", 0, cmd_acltest },
     { "adduser", "user", "adduser <nama> [password] tambah pengguna", 1, cmd_adduser },
     { "deluser", "user", "deluser <nama> hapus pengguna", 1, cmd_deluser },
     { "rename",  "user", "rename <lama> <baru> ganti nama pengguna", 1, cmd_rename },
     { "passwd",  "user", "passwd [nama] ganti password (sendiri, atau root untuk siapa saja)", 0, cmd_passwd },
+
     { "reboot", "sistem", "mulai ulang", 1, cmd_reboot },
     { "halt", "sistem", "matikan sistem", 1, cmd_halt },
+
+    // Perintah diagnostik lama: hanya lewat 'debug <perintah>', khusus root
+    { "demo", "debug", "demo race [none|mutex] [n] | demo deadlock [fix]: skenario terpisah", 0, cmd_demo },
+    { "quantum", "debug", "quantum [n]: lihat atau ubah quantum Round Robin", 0, cmd_quantum },
+    { "sched", "debug", "info penjadwal & statistik", 0, cmd_sched },
+    { "trace", "debug", "trace on|off perubahan status thread", 0, cmd_trace },
+    { "kill", "debug", "kill <tid> hentikan thread", 0, cmd_kill },
+    { "mem", "debug", "statistik heap", 0, cmd_mem },
+    { "memmap", "debug", "memmap [all] peta blok heap", 0, cmd_memmap },
+    { "memslots", "debug", "memslots daftar slot hasil malloc", 0, cmd_memslots },
+    { "malloc", "debug", "malloc <byte> alokasi memori", 0, cmd_malloc },
+    { "free", "debug", "free <slot> bebaskan memori", 0, cmd_free },
+    { "ls", "debug", "daftar berkas", 0, cmd_ls },
+    { "create", "debug", "create <nama.txt> buat berkas kosong", 0, cmd_create },
+    { "write", "debug", "write <nama.txt> <teks> tulis/ganti isi", 0, cmd_write },
+    { "append", "debug", "append <nama.txt> <teks> tambah isi", 0, cmd_append },
+    { "cat", "debug", "cat <nama.txt> baca berkas", 0, cmd_cat },
+    { "rm", "debug", "rm <nama.txt> hapus berkas", 0, cmd_rm },
+    { "stat", "debug", "stat <nama.txt> detail berkas", 0, cmd_stat },
+    { "chmod", "debug", "chmod <OG> <nama.txt> ubah izin", 0, cmd_chmod },
+    { "chown", "debug", "chown <user> <nama.txt> ganti pemilik", 1, cmd_chown },
     { NULL, NULL, NULL, 0, NULL }
 };
 
@@ -701,7 +843,7 @@ void shell_run(void) {
         int argc = tokenize(line, argv, MAX_ARGS);
         if (argc == 0) continue;
         const cmd_t *c;
-        for (c = cmds; c->name; c++) if (strcmp(c->name, argv[0]) == 0) break;
+        for (c = cmds; c->name; c++) if (strcmp(c->name, argv[0]) == 0 && strcmp(c->group, "debug") != 0) break;
         if (!c->name) { kprintf("%s: perintah tidak dikenal. Ketik 'help'.\n", argv[0]); continue; }
         // Perintah khusus root ditolak untuk pengguna lain
         if (c->root_only && uid != AUTH_ROOT_UID) {

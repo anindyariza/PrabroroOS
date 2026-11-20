@@ -55,6 +55,20 @@ void pit_init(uint32_t hz) {
     outb(0x40, (uint8_t)(div >> 8));
 }
 
+// Baca detik dari RTC (CMOS). Jam RTC mengikuti waktu nyata, tidak bergantung pada interupsi timer.
+int rtc_detik(void) {
+    for (int i = 0; i < 1000; i++) {           // tunggu bila RTC sedang memperbarui registernya
+        outb(0x70, 0x0A);
+        if (!(inb(0x71) & 0x80)) break;
+    }
+    outb(0x70, 0x00);
+    uint8_t s = inb(0x71);
+    outb(0x70, 0x0B);
+    uint8_t b = inb(0x71);
+    if (!(b & 0x04)) s = (uint8_t)(((s >> 4) * 10) + (s & 0x0F));   // BCD ke biner
+    return s < 60 ? (int)s : -1;
+}
+
 // Pasang fungsi penangan untuk satu IRQ
 void irq_install(int irq, irq_handler_t h) { irq_handlers[irq] = h; }
 

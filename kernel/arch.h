@@ -52,6 +52,7 @@ typedef void (*irq_handler_t)(regs_t *);
 void idt_init(void);
 void pic_init(void);
 void pit_init(uint32_t hz);
+int  rtc_detik(void);                    // detik RTC (CMOS) 0-59, -1 jika gagal
 void irq_install(int irq, irq_handler_t h);
 void panic(const char *msg) __attribute__((noreturn));
 

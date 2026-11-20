@@ -10,6 +10,8 @@
 #endif
 #define TIMER_HZ      1000
 #define QUANTUM_TICKS 5
+int  sched_get_quantum(void);
+void sched_set_quantum(int ticks);
 
 // Lima status thread
 typedef enum { TS_UNUSED = 0, TS_NEW, TS_READY, TS_RUNNING, TS_WAITING, TS_TERMINATED } tstate_t;
@@ -57,6 +59,7 @@ void       sched_set_trace(int on);
 int        sched_get_trace(void);
 uint32_t   sched_switches(void);
 uint32_t   get_ticks(void);
+void       sched_rtc_info(int *aktif, uint32_t *detik, int32_t *selisih_ms);
 const char *tstate_name(tstate_t s);
 
 // Tukar stack antar thread (assembly di isr.S)
