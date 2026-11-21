@@ -6,7 +6,11 @@
 #define TQ_MATKUL_MAX  24          // termasuk byte nol
 #define TQ_KET_MAX     96
 #define TQ_MAX_TUGAS   24          // batas tugas aktif (satu thread per tugas)
-#define TQ_UJI_MAKS    1000        // batas jumlah tugas uji per thread
+
+// --- Notifikasi jatuh tempo ---
+#define TQ_MAX_NOTIF   32          // batas notifikasi yang disimpan
+#define TQ_NOTIF_BARU  0           // belum diakui pengguna
+#define TQ_NOTIF_ACK   1           // sudah diakui (dismiss)
 
 // Kode hasil operasi antrean
 #define TQ_OK           0
@@ -20,22 +24,21 @@
 #define TQ_E_THREAD    -8          // thread tugas tidak bisa dibuat
 #define TQ_E_FORMAT    -9          // karakter '|' tidak diizinkan
 
+// --- Operasi antrean tugas ---
 void taskq_init(void);
-int  taskq_add(const char *matkul, uint32_t hari, uint32_t jam, uint32_t menit, const char *ket, int uid);
+int  taskq_add(const char *matkul, uint32_t hari, uint32_t jam, uint32_t menit,
+               const char *ket, int uid);
 int  taskq_finish(uint32_t nomor_urut, int uid);
 int  taskq_edit(uint32_t nomor_urut, const char *ket, int uid);
 void taskq_list(void);
 int  taskq_count(void);
-int  taskq_owns_tid(int tid);                  // 1 jika tid adalah thread sebuah tugas
-int  taskq_serialize(char *buf, uint32_t max); // antrean ke teks "matkul|menit|ket" per baris
+int  taskq_owns_tid(int tid);
+int  taskq_serialize(char *buf, uint32_t max);
 int  taskq_load(const char *data, uint32_t len, int uid, int *gagal);
 
-// Pengaturan dan status (khusus root, lewat perintah 'antrean')
-void taskq_status(void);
-void taskq_set_kunci(int aktif);               // 1 = kunci penghitung ON, 0 = OFF
-void taskq_set_urutan(int terbalik);           // 0 = daftar lalu penghitung, 1 = terbalik
-void taskq_uji_race(uint32_t n);               // dua thread membuat n tugas uji
-void taskq_uji_mutex(void);                    // pemilik menahan kunci, penunggu WAITING
-void taskq_uji_deadlock(void);                 // dua operasi bertingkat, urutan sesuai pengaturan
-void taskq_uji_oom(void);                      // alokasi sampai heap penuh, lalu dibebaskan
+// --- API Notifikasi ---
+int  taskq_notif_pending(void);
+void taskq_notif_list(int uid);
+int  taskq_notif_ack(uint32_t nomor, int uid);
+
 #endif

@@ -15,7 +15,9 @@ LDFLAGS = -m elf_i386 -T kernel/linker.ld -nostdlib -z noexecstack
 
 # Daftar berkas yang dikompilasi dan hasil akhirnya
 BUILD   = build
-CSRC    = $(wildcard kernel/*.c)
+# demos.c dikecualikan: demo_race/demo_deadlock bentrok dengan demo.c (shell.c pakai demo.h)
+# diag.c menyediakan ps_print dan mem_print yang dipakai shell.c
+CSRC    = $(filter-out kernel/demos.c, $(wildcard kernel/*.c))
 COBJ    = $(patsubst kernel/%.c,$(BUILD)/%.o,$(CSRC))
 OBJS    = $(BUILD)/entry.o $(BUILD)/isr.o $(COBJ)
 IMG     = $(BUILD)/prabroro.img
