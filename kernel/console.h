@@ -16,6 +16,7 @@ void console_setcolor(uint8_t fg, uint8_t bg);
 int  console_getc_nb(void);
 int  console_getc(void);
 void console_scroll(int delta);
+void console_erase_lines(int n);    // hapus n baris di atas kursor (untuk auto-clear banner)
 
 // Keyboard PS/2
 void keyboard_init(void);

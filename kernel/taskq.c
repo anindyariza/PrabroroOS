@@ -121,18 +121,49 @@ static void push_notif(const tugas_t *t) {
     mutex_unlock(&kunci_notif);
 }
 
+/* Jumlah baris banner (harus cocok dengan yang dicetak cetak_banner) */
+#define BANNER_BARIS  9
+#define BANNER_DETIK  10          /* banner otomatis hilang setelah 10 detik */
+
+/* Data yang dioper ke thread auto-clear (alokasi di heap, dibebaskan thread itu sendiri) */
+typedef struct {
+    uint32_t nomor;
+} clear_arg_t;
+
+/* Thread: tunggu 10 detik, hapus banner, akui notifikasi otomatis */
+static void banner_clear_thread(void *arg) {
+    clear_arg_t *a = arg;
+    uint32_t nomor  = a->nomor;
+    kfree(a);
+
+    thread_sleep(BANNER_DETIK * 1000u);    /* 10 detik nyata */
+
+    /* Hapus baris-baris banner dari layar */
+    console_erase_lines(BANNER_BARIS);
+
+    /* Akui notifikasi secara otomatis (agar badge [!] hilang) */
+    taskq_notif_ack(nomor, 0);             /* uid 0 = root, boleh akui semua */
+}
+
 static void cetak_banner(const tugas_t *t) {
     console_setcolor(C_BLACK, C_LRED);
     kprintf("\n");
-    kprintf(" !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!! \n");
-    kprintf(" !! WAKTU HABIS: %-24s                        !!\n", t->matkul);
-    kprintf(" !! Keterangan : %-53s !!\n", t->ket);
-    kprintf(" !!                                                                   !!\n");
-    kprintf(" !!   >>> SEGERA KUMPULKAN TUGAS KE DOSEN! <<<                        !!\n");
-    kprintf(" !!   Ketik: notif akui %-5u untuk menutup notifikasi ini.           !!\n", t->nomor);
-    kprintf(" !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!! \n");
+    kprintf(" ======================================== \n");
+    kprintf(" !! WAKTU HABIS : %-20s !!\n", t->matkul);
+    kprintf(" !! Keterangan  : %-20s !!\n", t->ket);
+    kprintf(" !!                                     !!\n");
+    kprintf(" !!  KUMPULKAN TUGAS KE DOSEN!          !!\n");
+    kprintf(" !!  (banner hilang otomatis 10 detik)  !!\n");
+    kprintf(" ======================================== \n");
     kprintf("\n");
     console_setcolor(C_LGREY, C_BLACK);
+
+    /* Buat thread auto-clear */
+    clear_arg_t *a = kmalloc(sizeof *a);
+    if (a) {
+        a->nomor = t->nomor;
+        thread_create("notif_clr", banner_clear_thread, a);
+    }
 }
 
 // ---- Thread tugas ----
@@ -265,8 +296,8 @@ void taskq_list(void) {
     if (!antrean) {
         kprintf("Antrean kosong.\n");
     } else {
-        kprintf("NO  MATKUL                   SISA (h:j:m)   PEMILIK   THREAD    KETERANGAN\n");
-        kprintf("--- ------------------------ -------------- --------- --------- --------------------\n");
+        kprintf("NO  MATKUL           SISA         PEMILIK  STATUS   KETERANGAN\n");
+        kprintf("--- ---------------- ------------ -------- -------- --------------------\n");
     }
     for (tugas_t *t = antrean; t; t = t->next, n++) {
         uint32_t d = 0, h = 0, m = 0;
@@ -275,12 +306,14 @@ void taskq_list(void) {
         thread_t *th    = thread_by_tid(t->tid);
         const char *st  = th ? tstate_name(th->state) : "?";
         const char *pm  = auth_name(t->pemilik);
-        char sisa[16];
-        ksnprintf(sisa, sizeof sisa, "%uh %uj %um", d, h, m);
-        kprintf("%-3d %-24s %-14s %-9s %-9s %s%s\n",
+        char sisa[14];
+        ksnprintf(sisa, sizeof sisa, "%uh%uj%um", d, h, m);
+        char ket_trunc[21];
+        strncpy(ket_trunc, t->ket, 20);
+        ket_trunc[20] = 0;
+        kprintf("%-3d %-16s %-12s %-8s %-8s %s\n",
                 n + 1, t->matkul, sisa,
-                pm ? pm : "?", st, t->ket,
-                n == 0 ? "  <- aktif" : "");
+                pm ? pm : "?", st, ket_trunc);
     }
     if (antrean)
         kprintf("%d tugas aktif (urut EDF: deadline terdekat lebih dulu)\n", n);
@@ -373,8 +406,8 @@ void taskq_notif_list(int uid) {
     }
     int awal   = notif_jumlah <= TQ_MAX_NOTIF ? 0 : notif_kepala % TQ_MAX_NOTIF;
     int tampil = 0, baru = 0;
-    kprintf("NO_TUGAS  MATKUL                   STATUS    KETERANGAN\n");
-    kprintf("--------  -----------------------  --------  ----------------------------------------\n");
+    kprintf("NO   MATKUL           STATUS   KETERANGAN\n");
+    kprintf("---- ---------------- -------- ------------------------------\n");
     for (int i = total - 1; i >= 0; i--) {
         int idx = (awal + i) % TQ_MAX_NOTIF;
         notif_t *n = &notif_buf[idx];
@@ -385,10 +418,14 @@ void taskq_notif_list(int uid) {
         } else {
             console_setcolor(C_DGREY, C_BLACK);
         }
-        kprintf("%-9u %-24s %-9s %s\n",
+        /* Truncate keterangan agar tidak melewati layar 80 kolom */
+        char ket_trunc[31];
+        strncpy(ket_trunc, n->ket, 30);
+        ket_trunc[30] = 0;
+        kprintf("%-4u %-16s %-8s %s\n",
                 n->nomor, n->matkul,
                 n->state == TQ_NOTIF_BARU ? "BARU" : "diakui",
-                n->ket);
+                ket_trunc);
         console_setcolor(C_LGREY, C_BLACK);
         tampil++;
     }
@@ -398,7 +435,7 @@ void taskq_notif_list(int uid) {
         kprintf("%d notifikasi", tampil);
         if (baru) kprintf(", %d belum diakui", baru);
         kprintf(".\n");
-        if (baru) kprintf("Gunakan: notif akui <no_tugas>  atau  notif akui semua\n");
+        if (baru) kprintf("Gunakan: notif akui <no>  atau  notif akui semua\n");
     }
     mutex_unlock(&kunci_notif);
 }

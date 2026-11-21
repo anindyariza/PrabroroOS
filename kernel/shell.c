@@ -505,6 +505,86 @@ static void lapor_antrean(int r, const char *aksi) {
     }
 }
 
+// batch: input banyak tugas sekaligus secara interaktif
+static void cmd_batch(int argc, char **argv, const char *raw) {
+    (void)argc; (void)argv; (void)raw;
+
+    kprintf("Mode batch — masukkan satu tugas per baris.\n");
+    kprintf("Format : <matkul> <hari> <jam> <menit> <keterangan>\n");
+    kprintf("Contoh : Algoritma 0 0 30 Tugas bab sorting\n");
+    kprintf("Ketik  : 'selesai' atau baris kosong untuk keluar.\n");
+    kprintf("------------------------------------------------------\n");
+
+    static char baris[256];
+    static char *argv2[16];
+    int masuk = 0, gagal = 0, no = 1;
+
+    for (;;) {
+        /* Prompt bernomor */
+        console_setcolor(C_LCYAN, C_BLACK);
+        kprintf("[%d]> ", no);
+        console_setcolor(C_LGREY, C_BLACK);
+
+        int len = readline(baris, sizeof baris, 1);
+
+        /* Baris kosong atau "selesai" → keluar */
+        if (len == 0 || strcmp(baris, "selesai") == 0) break;
+        /* Ctrl+C sudah ditangani readline (buf[0]=0, len=0) */
+
+        /* Tokenize baris */
+        int ac = tokenize(baris, argv2, 16);
+        if (ac < 5) {
+            console_setcolor(C_LRED, C_BLACK);
+            kprintf("  [!] Kurang argumen. Format: <matkul> <hari> <jam> <menit> <keterangan>\n");
+            console_setcolor(C_LGREY, C_BLACK);
+            gagal++;
+            continue;
+        }
+
+        uint32_t hari, jam, menit;
+        if (!parse_angka(argv2[1], &hari) ||
+            !parse_angka(argv2[2], &jam)  ||
+            !parse_angka(argv2[3], &menit)) {
+            console_setcolor(C_LRED, C_BLACK);
+            kprintf("  [!] Hari, jam, menit harus angka.\n");
+            console_setcolor(C_LGREY, C_BLACK);
+            gagal++;
+            continue;
+        }
+
+        /* Gabung kata ke-4 dst sebagai keterangan */
+        const char *ket = argv2[4];
+        /* argv2[4] sudah menunjuk ke dalam baris[], cukup */
+
+        int r = taskq_add(argv2[0], hari, jam, menit, ket, auth_uid());
+        if (r == TQ_OK) {
+            console_setcolor(C_LGREEN, C_BLACK);
+            kprintf("  [OK] %s — %uh %uj %um\n", argv2[0], hari, jam, menit);
+            console_setcolor(C_LGREY, C_BLACK);
+            masuk++;
+        } else {
+            console_setcolor(C_LRED, C_BLACK);
+            lapor_antrean(r, "batch");
+            console_setcolor(C_LGREY, C_BLACK);
+            gagal++;
+        }
+        no++;
+    }
+
+    kprintf("------------------------------------------------------\n");
+    console_setcolor(C_LGREEN, C_BLACK);
+    kprintf("%d tugas ditambahkan", masuk);
+    console_setcolor(C_LGREY, C_BLACK);
+    if (gagal) {
+        kprintf(", ");
+        console_setcolor(C_LRED, C_BLACK);
+        kprintf("%d gagal", gagal);
+        console_setcolor(C_LGREY, C_BLACK);
+    }
+    kprintf(".\n");
+    if (masuk > 0) kprintf("Ketik 'semua antrean' untuk melihat urutan deadline.\n");
+}
+
 // tambah <matkul> <hari> <jam> <menit> <keterangan>: validasi, lalu buat tugas (thread baru)
 static void cmd_tambah(int argc, char **argv, const char *raw) {
     if (argc < 6) {
@@ -680,25 +760,7 @@ static void cmd_demo(int argc, char **argv, const char *raw) {
     need_args(pakai);
 }
 
-// quantum [n]: lihat atau ubah quantum Round Robin (tick per giliran)
-static void cmd_quantum(int argc, char **argv, const char *raw) {
-    (void)raw;
-    if (argc < 2) {
-        kprintf("Quantum saat ini : %d tick = %d ms\n",
-                sched_get_quantum(), sched_get_quantum() * 1000 / TIMER_HZ);
-        kprintf("Pakai: quantum <tick>  (contoh: quantum 5, quantum 10, quantum 15)\n");
-        return;
-    }
-    uint32_t n;
-    if (!parse_angka(argv[1], &n) || n < 1 || n > 1000) {
-        kprintf("quantum: nilai harus 1-1000\n"); return;
-    }
-    int lama = sched_get_quantum();
-    sched_set_quantum((int)n);
-    kprintf("Quantum diubah: %d tick (%d ms) -> %d tick (%d ms)\n",
-            lama, lama * 1000 / TIMER_HZ, (int)n, (int)n * 1000 / TIMER_HZ);
-    kprintf("Efek: thread kini mendapat giliran CPU selama %d ms sebelum dipaksa berpindah.\n", (int)n * 1000 / TIMER_HZ);
-}
+
 
 // Tabel semua perintah
 static const cmd_t cmds[] = {
@@ -711,6 +773,7 @@ static const cmd_t cmds[] = {
 
     // ---- Antrean Tugas ----
     { "tambah",   "tugas", "tambah <matkul> <hari> <jam> <menit> <keterangan>", 0, cmd_tambah },
+    { "batch",    "tugas", "batch: input banyak tugas sekaligus (interaktif)", 0, cmd_batch },
     { "semua",    "tugas", "semua antrean: daftar tugas urut deadline terdekat", 0, cmd_semua },
     { "selesai",  "tugas", "selesai <nomor>: hentikan tugas (pemilik atau root)", 0, cmd_selesai },
     { "ubah",     "tugas", "ubah <nomor> <keterangan>: ubah keterangan (pemilik atau root)", 0, cmd_ubah },
@@ -744,7 +807,7 @@ static const cmd_t cmds[] = {
     { "demo",     "sistem", "demo race [none|mutex] [n]  |  demo deadlock [fix]", 0, cmd_demo },
     { "sched",    "sistem", "info penjadwal & statistik context switch", 0, cmd_sched },
     { "trace",    "sistem", "trace on|off: tampilkan perubahan status thread", 0, cmd_trace },
-    { "quantum",  "sistem", "quantum [n]: lihat atau ubah time slice (tick)", 1, cmd_quantum },
+
     { "kill",     "sistem", "kill <tid>: hentikan thread", 1, cmd_kill },
     { "ls",       "sistem", "ls: daftar berkas di VFS", 0, cmd_ls },
     { "stat",     "sistem", "stat <nama.txt>: detail berkas", 0, cmd_stat },
