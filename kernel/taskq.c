@@ -144,8 +144,7 @@ typedef struct {
 
 /* --- Antrian notifikasi yang perlu diakui otomatis setelah BANNER_DETIK --- */
 typedef struct {
-    uint32_t hapus_pada;   /* tick saat notif harus diakui */
-    uint32_t nomor;
+    uint32_t hapus_pada;   /* tick saat banner dianggap sudah hilang */
     int      used;
 } pending_clear_t;
 
@@ -153,26 +152,25 @@ typedef struct {
 static pending_clear_t pending_clears[MAX_PENDING_CLEAR];
 static mutex_t         kunci_clear;
 
-/* Dipanggil dari shell loop — akui notif yang sudah 10 detik */
+/* Dipanggil dari shell loop — hanya tandai slot sebagai selesai (banner sudah hilang
+   secara visual karena ter-scroll). Tidak mengakui notifikasi — itu hak user. */
 void taskq_check_clear(void) {
     uint32_t now = get_ticks();
     mutex_lock(&kunci_clear);
     for (int i = 0; i < MAX_PENDING_CLEAR; i++) {
         pending_clear_t *pc = &pending_clears[i];
         if (!pc->used) continue;
-        if ((int32_t)(now - pc->hapus_pada) >= 0) {
-            uint32_t nomor = pc->nomor;
-            pc->used = 0;
-            mutex_unlock(&kunci_clear);
-            taskq_notif_ack(nomor, 0);
-            mutex_lock(&kunci_clear);
-        }
+        if ((int32_t)(now - pc->hapus_pada) >= 0)
+            pc->used = 0;   /* slot bebas, tidak ada ack */
     }
     mutex_unlock(&kunci_clear);
 }
 
 /* Cetak banner untuk satu atau lebih tugas yang selesai bersamaan */
 static void cetak_banner_grup(selesai_t *grup, int n) {
+    /* Simpan warna saat ini (mungkin sedang di tengah readline) */
+    console_save_color();
+
     /* Newline di awal agar tidak menempel di baris prompt */
     kprintf("\n");
 
@@ -197,14 +195,14 @@ static void cetak_banner_grup(selesai_t *grup, int n) {
     }
 
     kprintf("\n");
-    console_setcolor(C_LGREY, C_BLACK);
+    /* Pulihkan warna yang ada sebelum banner dicetak */
+    console_restore_color();
 
     /* Daftarkan nomor pertama untuk di-ack otomatis setelah BANNER_DETIK */
     mutex_lock(&kunci_clear);
     for (int i = 0; i < MAX_PENDING_CLEAR; i++) {
         if (!pending_clears[i].used) {
-            pending_clears[i].used      = 1;
-            pending_clears[i].nomor     = grup[0].nomor;
+            pending_clears[i].used       = 1;
             pending_clears[i].hapus_pada = get_ticks() + BANNER_DETIK * 1000u;
             break;
         }

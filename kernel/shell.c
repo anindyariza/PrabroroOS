@@ -532,11 +532,13 @@ static void cmd_batch(int argc, char **argv, const char *raw) {
 
     /* --- Fase 1: kumpulkan semua input --- */
     for (;;) {
+        console_setcolor(C_LGREY, C_BLACK);   /* reset dulu sebelum prompt */
         console_setcolor(C_LCYAN, C_BLACK);
         kprintf("[%d]> ", no);
         console_setcolor(C_LGREY, C_BLACK);
 
         int len = readline(baris, sizeof baris, 1);
+        console_setcolor(C_LGREY, C_BLACK);   /* reset setelah input juga */
         if (len == 0 || strcmp(baris, "selesai") == 0) break;
 
         int ac = tokenize(baris, argv2, 16);

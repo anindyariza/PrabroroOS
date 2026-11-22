@@ -147,6 +147,10 @@ void console_init(void) {
 // Atur warna teks dan latar
 void console_setcolor(uint8_t fg, uint8_t bg) { attr = (uint8_t)((bg << 4) | (fg & 0x0F)); }
 
+static uint8_t saved_attr = 0x07;
+void console_save_color(void)    { saved_attr = attr; }
+void console_restore_color(void) { attr = saved_attr; }
+
 // Bersihkan layar dan riwayat
 void console_clear(void) {
     for (int i = 0; i < 80 * 25; i++) VGA[i] = (uint16_t)(' ' | (attr << 8));
