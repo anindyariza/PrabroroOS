@@ -28,6 +28,9 @@
 void taskq_init(void);
 int  taskq_add(const char *matkul, uint32_t hari, uint32_t jam, uint32_t menit,
                const char *ket, int uid);
+// Versi dengan deadline absolut (tick) — untuk batch agar semua tugas mulai dari tick yang sama
+int  taskq_add_at(const char *matkul, uint32_t deadline_tick,
+                  const char *ket, int uid);
 int  taskq_finish(uint32_t nomor_urut, int uid);
 int  taskq_edit(uint32_t nomor_urut, const char *ket, int uid);
 void taskq_list(void);
@@ -35,6 +38,9 @@ int  taskq_count(void);
 int  taskq_owns_tid(int tid);
 int  taskq_serialize(char *buf, uint32_t max);
 int  taskq_load(const char *data, uint32_t len, int uid, int *gagal);
+
+// Dipanggil dari shell loop — cek dan hapus banner yang sudah 10 detik
+void taskq_check_clear(void);
 
 // --- API Notifikasi ---
 int  taskq_notif_pending(void);

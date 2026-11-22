@@ -157,26 +157,6 @@ void console_clear(void) {
     serial_putc(0x1B); serial_putc('['); serial_putc('H');
 }
 
-// Hapus n baris di atas posisi kursor saat ini (timpa dengan spasi, warna normal)
-// Dipakai untuk menghapus banner notifikasi setelah beberapa detik
-void console_erase_lines(int n) {
-    uint32_t f = irq_save();
-    uint8_t  norm = 0x07;                      // abu-abu di atas hitam
-    int start = cy - n;
-    if (start < 0) start = 0;
-    for (int r = start; r < cy; r++)
-        for (int c = 0; c < 80; c++)
-            VGA[r * 80 + c] = (uint16_t)(' ' | (norm << 8));
-    // Reset attr global ke normal agar teks berikutnya tidak ikut merah
-    attr = norm;
-    // Pindahkan kursor ke awal area yang baru dihapus
-    cy = start;
-    cx = 0;
-    wrapped = 0;
-    vga_cursor();
-    irq_restore(f);
-}
-
 // Kirim karakter ke serial; karakter blok dan garis ganda VGA (CP437) diubah ke UTF-8 agar terbaca di terminal
 static void serial_put_text(char c) {
     static const struct { uint8_t cp; const char *utf8; } map[] = {

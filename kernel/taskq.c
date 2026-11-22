@@ -121,49 +121,95 @@ static void push_notif(const tugas_t *t) {
     mutex_unlock(&kunci_notif);
 }
 
-/* Jumlah baris banner (harus cocok dengan yang dicetak cetak_banner) */
-#define BANNER_BARIS  9
-#define BANNER_DETIK  10          /* banner otomatis hilang setelah 10 detik */
+/* Jumlah baris banner — harus cocok persis dengan kprintf di cetak_banner */
+#define BANNER_BARIS  5
+#define BANNER_DETIK  10
 
-/* Data yang dioper ke thread auto-clear (alokasi di heap, dibebaskan thread itu sendiri) */
+/* Lebar banner dalam karakter (harus <= 80) */
+#define BANNER_LEBAR  46
+
 typedef struct {
     uint32_t nomor;
 } clear_arg_t;
 
-/* Thread: tunggu 10 detik, hapus banner, akui notifikasi otomatis */
-static void banner_clear_thread(void *arg) {
-    clear_arg_t *a = arg;
-    uint32_t nomor  = a->nomor;
-    kfree(a);
+/* Window toleransi deadline "sama" = 2 detik (2000 ms) */
+#define DEADLINE_WINDOW_MS  2000u
 
-    thread_sleep(BANNER_DETIK * 1000u);    /* 10 detik nyata */
+/* Simpan salinan tugas yang sudah habis untuk dicetak di banner */
+typedef struct {
+    char     matkul[TQ_MATKUL_MAX];
+    char     ket[TQ_KET_MAX];
+    uint32_t nomor;
+} selesai_t;
 
-    /* Hapus baris-baris banner dari layar */
-    console_erase_lines(BANNER_BARIS);
+/* --- Antrian notifikasi yang perlu diakui otomatis setelah BANNER_DETIK --- */
+typedef struct {
+    uint32_t hapus_pada;   /* tick saat notif harus diakui */
+    uint32_t nomor;
+    int      used;
+} pending_clear_t;
 
-    /* Akui notifikasi secara otomatis (agar badge [!] hilang) */
-    taskq_notif_ack(nomor, 0);             /* uid 0 = root, boleh akui semua */
+#define MAX_PENDING_CLEAR 8
+static pending_clear_t pending_clears[MAX_PENDING_CLEAR];
+static mutex_t         kunci_clear;
+
+/* Dipanggil dari shell loop — akui notif yang sudah 10 detik */
+void taskq_check_clear(void) {
+    uint32_t now = get_ticks();
+    mutex_lock(&kunci_clear);
+    for (int i = 0; i < MAX_PENDING_CLEAR; i++) {
+        pending_clear_t *pc = &pending_clears[i];
+        if (!pc->used) continue;
+        if ((int32_t)(now - pc->hapus_pada) >= 0) {
+            uint32_t nomor = pc->nomor;
+            pc->used = 0;
+            mutex_unlock(&kunci_clear);
+            taskq_notif_ack(nomor, 0);
+            mutex_lock(&kunci_clear);
+        }
+    }
+    mutex_unlock(&kunci_clear);
 }
 
-static void cetak_banner(const tugas_t *t) {
-    console_setcolor(C_BLACK, C_LRED);
+/* Cetak banner untuk satu atau lebih tugas yang selesai bersamaan */
+static void cetak_banner_grup(selesai_t *grup, int n) {
+    /* Newline di awal agar tidak menempel di baris prompt */
     kprintf("\n");
-    kprintf(" ======================================== \n");
-    kprintf(" !! WAKTU HABIS : %-20s !!\n", t->matkul);
-    kprintf(" !! Keterangan  : %-20s !!\n", t->ket);
-    kprintf(" !!                                     !!\n");
-    kprintf(" !!  KUMPULKAN TUGAS KE DOSEN!          !!\n");
-    kprintf(" !!  (banner hilang otomatis 10 detik)  !!\n");
-    kprintf(" ======================================== \n");
+
+    console_setcolor(C_LRED, C_BLACK);
+
+    if (n == 1) {
+        kprintf("  WAKTU HABIS\n");
+        kprintf("  Matkul     : %s\n", grup[0].matkul);
+        kprintf("  Keterangan : %s\n", grup[0].ket);
+        kprintf("  Segera kumpulkan tugas ke dosen!\n");
+    } else {
+        kprintf("  WAKTU HABIS (%d tugas)\n", n);
+        kprintf("  Matkul     : ");
+        for (int i = 0; i < n; i++) {
+            kprintf("%s", grup[i].matkul);
+            if (i < n - 1) kprintf(", ");
+        }
+        kprintf("\n");
+        for (int i = 0; i < n; i++)
+            kprintf("  %-10s : %s\n", grup[i].matkul, grup[i].ket);
+        kprintf("  Segera kumpulkan tugas ke dosen!\n");
+    }
+
     kprintf("\n");
     console_setcolor(C_LGREY, C_BLACK);
 
-    /* Buat thread auto-clear */
-    clear_arg_t *a = kmalloc(sizeof *a);
-    if (a) {
-        a->nomor = t->nomor;
-        thread_create("notif_clr", banner_clear_thread, a);
+    /* Daftarkan nomor pertama untuk di-ack otomatis setelah BANNER_DETIK */
+    mutex_lock(&kunci_clear);
+    for (int i = 0; i < MAX_PENDING_CLEAR; i++) {
+        if (!pending_clears[i].used) {
+            pending_clears[i].used      = 1;
+            pending_clears[i].nomor     = grup[0].nomor;
+            pending_clears[i].hapus_pada = get_ticks() + BANNER_DETIK * 1000u;
+            break;
+        }
     }
+    mutex_unlock(&kunci_clear);
 }
 
 // ---- Thread tugas ----
@@ -173,17 +219,56 @@ static void tugas_thread(void *arg) {
     for (;;) {
         mutex_lock(&kunci);
         uint32_t now = get_ticks();
-        if (sudah_habis(self->deadline, now)) {
-            lepas(self);
-            push_notif(self);
-            cetak_banner(self);
-            kfree(self);
+        if (!sudah_habis(self->deadline, now)) {
+            uint32_t sisa = self->deadline - now;
             mutex_unlock(&kunci);
-            return;
+            thread_sleep(sisa < POLL_MS ? sisa : POLL_MS);
+            continue;
         }
-        uint32_t sisa = self->deadline - now;
+
+        /* Tugas ini habis — kumpulkan semua tugas lain yang deadline-nya
+           dalam window DEADLINE_WINDOW_MS dari deadline tugas ini */
+        static selesai_t grup[TQ_MAX_TUGAS];
+        int n_grup = 0;
+
+        /* Tambahkan diri sendiri */
+        strncpy(grup[n_grup].matkul, self->matkul, TQ_MATKUL_MAX - 1);
+        strncpy(grup[n_grup].ket,    self->ket,    TQ_KET_MAX   - 1);
+        grup[n_grup].nomor = self->nomor;
+        n_grup++;
+
+        uint32_t my_deadline = self->deadline;
+        lepas(self);
+        push_notif(self);
+        kfree(self);
+
+        /* Scan sisa antrean untuk tugas dengan deadline sangat dekat */
+        tugas_t *t = antrean;
+        while (t) {
+            tugas_t *next = t->next;
+            int32_t selisih = (int32_t)(t->deadline - my_deadline);
+            if (selisih < 0) selisih = -selisih;
+            if ((uint32_t)selisih <= DEADLINE_WINDOW_MS && n_grup < TQ_MAX_TUGAS) {
+                strncpy(grup[n_grup].matkul, t->matkul, TQ_MATKUL_MAX - 1);
+                strncpy(grup[n_grup].ket,    t->ket,    TQ_KET_MAX   - 1);
+                grup[n_grup].nomor = t->nomor;
+                n_grup++;
+                /* Tandai habis: hentikan threadnya, lepas dari antrean */
+                thread_kill(t->tid);
+                push_notif(t);
+                lepas(t);
+                kfree(t);
+                t = antrean;   /* mulai ulang karena lepas() mengubah list */
+                continue;
+            }
+            t = next;
+        }
+
         mutex_unlock(&kunci);
-        thread_sleep(sisa < POLL_MS ? sisa : POLL_MS);
+
+        /* Cetak satu banner untuk seluruh grup */
+        cetak_banner_grup(grup, n_grup);
+        return;
     }
 }
 
@@ -192,6 +277,8 @@ static void tugas_thread(void *arg) {
 void taskq_init(void) {
     mutex_init(&kunci, "daftar");
     mutex_init(&kunci_notif, "notif");
+    mutex_init(&kunci_clear, "clear");
+    memset(pending_clears, 0, sizeof pending_clears);
 }
 
 int taskq_add(const char *matkul, uint32_t hari, uint32_t jam, uint32_t menit,
@@ -220,6 +307,45 @@ int taskq_add(const char *matkul, uint32_t hari, uint32_t jam, uint32_t menit,
     }
     t->nomor    = nomor_berikut++;
     t->deadline = get_ticks() + total * MS_PER_MENIT;
+
+    char nama[16];
+    ksnprintf(nama, sizeof nama, "tgs%u", t->nomor);
+    thread_t *th = thread_create(nama, tugas_thread, t);
+    if (!th) {
+        mutex_unlock(&kunci);
+        kfree(t);
+        return TQ_E_THREAD;
+    }
+    t->tid = th->tid;
+    sisip_urut(t);
+    jumlah++;
+    mutex_unlock(&kunci);
+    return TQ_OK;
+}
+
+int taskq_add_at(const char *matkul, uint32_t deadline_tick,
+                 const char *ket, int uid) {
+    if (!matkul || !*matkul || !ket || !*ket)             return TQ_E_KOSONG;
+    if (strlen(matkul) >= TQ_MATKUL_MAX ||
+        strlen(ket)    >= TQ_KET_MAX)                     return TQ_E_PANJANG;
+    if (strchr(matkul, '|') || strchr(ket, '|'))          return TQ_E_FORMAT;
+
+    tugas_t *t = kmalloc(sizeof *t);
+    if (!t) return TQ_E_OOM;
+    memset(t, 0, sizeof *t);
+    strncpy(t->matkul, matkul, TQ_MATKUL_MAX - 1);
+    strncpy(t->ket,    ket,    TQ_KET_MAX   - 1);
+    t->pemilik = uid;
+    t->tid     = -1;
+
+    mutex_lock(&kunci);
+    if (jumlah >= TQ_MAX_TUGAS) {
+        mutex_unlock(&kunci);
+        kfree(t);
+        return TQ_E_PENUH;
+    }
+    t->nomor    = nomor_berikut++;
+    t->deadline = deadline_tick;
 
     char nama[16];
     ksnprintf(nama, sizeof nama, "tgs%u", t->nomor);

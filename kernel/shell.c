@@ -505,40 +505,46 @@ static void lapor_antrean(int r, const char *aksi) {
     }
 }
 
-// batch: input banyak tugas sekaligus secara interaktif
+/* Simpan input batch sebelum disubmit */
+#define BATCH_MAX 16
+typedef struct {
+    char     matkul[TQ_MATKUL_MAX];
+    char     ket[TQ_KET_MAX];
+    uint32_t hari, jam, menit;
+    uint32_t total_menit;   /* hari*1440 + jam*60 + menit — kunci pengelompokan */
+} batch_item_t;
+
+// batch: input banyak tugas sekaligus; timer mulai SETELAH semua diinput
 static void cmd_batch(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
 
     kprintf("Mode batch — masukkan satu tugas per baris.\n");
     kprintf("Format : <matkul> <hari> <jam> <menit> <keterangan>\n");
     kprintf("Contoh : Algoritma 0 0 30 Tugas bab sorting\n");
-    kprintf("Ketik  : 'selesai' atau baris kosong untuk keluar.\n");
+    kprintf("Ketik  : 'selesai' atau baris kosong untuk mulai.\n");
+    kprintf("(Timer mulai setelah semua tugas diinput)\n");
     kprintf("------------------------------------------------------\n");
 
-    static char baris[256];
-    static char *argv2[16];
-    int masuk = 0, gagal = 0, no = 1;
+    static char        baris[256];
+    static char       *argv2[16];
+    static batch_item_t buf[BATCH_MAX];
+    int n_buf = 0, gagal = 0, no = 1;
 
+    /* --- Fase 1: kumpulkan semua input --- */
     for (;;) {
-        /* Prompt bernomor */
         console_setcolor(C_LCYAN, C_BLACK);
         kprintf("[%d]> ", no);
         console_setcolor(C_LGREY, C_BLACK);
 
         int len = readline(baris, sizeof baris, 1);
-
-        /* Baris kosong atau "selesai" → keluar */
         if (len == 0 || strcmp(baris, "selesai") == 0) break;
-        /* Ctrl+C sudah ditangani readline (buf[0]=0, len=0) */
 
-        /* Tokenize baris */
         int ac = tokenize(baris, argv2, 16);
         if (ac < 5) {
             console_setcolor(C_LRED, C_BLACK);
-            kprintf("  [!] Kurang argumen. Format: <matkul> <hari> <jam> <menit> <keterangan>\n");
+            kprintf("  [!] Format: <matkul> <hari> <jam> <menit> <keterangan>\n");
             console_setcolor(C_LGREY, C_BLACK);
-            gagal++;
-            continue;
+            gagal++; continue;
         }
 
         uint32_t hari, jam, menit;
@@ -548,32 +554,80 @@ static void cmd_batch(int argc, char **argv, const char *raw) {
             console_setcolor(C_LRED, C_BLACK);
             kprintf("  [!] Hari, jam, menit harus angka.\n");
             console_setcolor(C_LGREY, C_BLACK);
-            gagal++;
-            continue;
+            gagal++; continue;
         }
 
-        /* Gabung kata ke-4 dst sebagai keterangan */
-        const char *ket = argv2[4];
-        /* argv2[4] sudah menunjuk ke dalam baris[], cukup */
-
-        int r = taskq_add(argv2[0], hari, jam, menit, ket, auth_uid());
-        if (r == TQ_OK) {
-            console_setcolor(C_LGREEN, C_BLACK);
-            kprintf("  [OK] %s — %uh %uj %um\n", argv2[0], hari, jam, menit);
-            console_setcolor(C_LGREY, C_BLACK);
-            masuk++;
-        } else {
+        uint32_t total = hari * 1440 + jam * 60 + menit;
+        if (total == 0 || total > 24 * 1440) {
             console_setcolor(C_LRED, C_BLACK);
-            lapor_antrean(r, "batch");
+            kprintf("  [!] Waktu tidak valid.\n");
             console_setcolor(C_LGREY, C_BLACK);
-            gagal++;
+            gagal++; continue;
         }
+
+        if (n_buf >= BATCH_MAX) {
+            console_setcolor(C_LRED, C_BLACK);
+            kprintf("  [!] Batas maksimal %d tugas per batch.\n", BATCH_MAX);
+            console_setcolor(C_LGREY, C_BLACK);
+            gagal++; continue;
+        }
+
+        batch_item_t *it = &buf[n_buf++];
+        strncpy(it->matkul, argv2[0], TQ_MATKUL_MAX - 1);
+        it->matkul[TQ_MATKUL_MAX - 1] = 0;
+
+        /* Gabung semua kata dari index 4 sampai akhir jadi keterangan */
+        it->ket[0] = 0;
+        for (int k = 4; k < ac; k++) {
+            if (k > 4) {
+                int cl = (int)strlen(it->ket);
+                if (cl < TQ_KET_MAX - 2) {
+                    it->ket[cl]   = ' ';
+                    it->ket[cl+1] = 0;
+                }
+            }
+            int cl = (int)strlen(it->ket);
+            strncpy(it->ket + cl, argv2[k], TQ_KET_MAX - cl - 1);
+            it->ket[TQ_KET_MAX - 1] = 0;
+        }
+
+        it->hari = hari; it->jam = jam; it->menit = menit;
+        it->total_menit = total;
+
+        console_setcolor(C_LGREEN, C_BLACK);
+        kprintf("  [+] %s — %uh %uj %um\n", it->matkul, hari, jam, menit);
+        console_setcolor(C_LGREY, C_BLACK);
         no++;
     }
 
+    if (n_buf == 0) {
+        kprintf("Tidak ada tugas yang diinput.\n");
+        return;
+    }
+
+    /* --- Fase 2: submit semua sekaligus — satu get_ticks() sebagai titik nol --- */
     kprintf("------------------------------------------------------\n");
+    kprintf("Memulai countdown untuk %d tugas...\n", n_buf);
+
+    uint32_t now = get_ticks();   /* titik nol: semua deadline dihitung dari sini */
+    int masuk = 0;
+
+    for (int i = 0; i < n_buf; i++) {
+        batch_item_t *it = &buf[i];
+        uint32_t deadline = now + it->total_menit * 60000u;
+        int r = taskq_add_at(it->matkul, deadline, it->ket, auth_uid());
+        if (r == TQ_OK) {
+            masuk++;
+        } else {
+            console_setcolor(C_LRED, C_BLACK);
+            lapor_antrean(r, it->matkul);
+            console_setcolor(C_LGREY, C_BLACK);
+            gagal++;
+        }
+    }
+
     console_setcolor(C_LGREEN, C_BLACK);
-    kprintf("%d tugas ditambahkan", masuk);
+    kprintf("%d tugas aktif", masuk);
     console_setcolor(C_LGREY, C_BLACK);
     if (gagal) {
         kprintf(", ");
@@ -581,8 +635,7 @@ static void cmd_batch(int argc, char **argv, const char *raw) {
         kprintf("%d gagal", gagal);
         console_setcolor(C_LGREY, C_BLACK);
     }
-    kprintf(".\n");
-    if (masuk > 0) kprintf("Ketik 'semua antrean' untuk melihat urutan deadline.\n");
+    kprintf(". Ketik 'semua antrean' untuk melihat urutan.\n");
 }
 
 // tambah <matkul> <hari> <jam> <menit> <keterangan>: validasi, lalu buat tugas (thread baru)
@@ -827,18 +880,21 @@ void shell_run(void) {
     kprintf("Ketik 'help' untuk melihat daftar perintah dan rincian fitur.\n\n");
     for (;;) {
         thread_reap();
+        taskq_check_clear();   /* hapus banner yang sudah 10 detik */
+
         int uid = auth_uid();
+        /* Reset warna dulu sebelum render prompt */
+        console_setcolor(C_LGREY, C_BLACK);
         console_setcolor(uid == 0 ? C_LRED : C_LGREEN, C_BLACK);
         kprintf("%s@prabroro", auth_name(uid) ? auth_name(uid) : "?");
-        // Badge notifikasi jatuh tempo yang belum diakui
+        /* Badge notifikasi */
         int npending = taskq_notif_pending();
         if (npending > 0) {
             console_setcolor(C_YELLOW, C_BLACK);
             kprintf("[%d!]", npending);
         }
-        console_setcolor(C_WHITE, C_BLACK);
-        kprintf(":%s ", uid == 0 ? "#" : "$");
         console_setcolor(C_LGREY, C_BLACK);
+        kprintf(":%s ", uid == 0 ? "#" : "$");
         if (readline(line, LINE_MAX, 1) == 0) continue;
         strcpy(raw, line);
         int argc = tokenize(line, argv, MAX_ARGS);
