@@ -168,9 +168,6 @@ void taskq_check_clear(void) {
 
 /* Cetak banner untuk satu atau lebih tugas yang selesai bersamaan */
 static void cetak_banner_grup(selesai_t *grup, int n) {
-    /* Simpan warna saat ini (mungkin sedang di tengah readline) */
-    console_save_color();
-
     /* Newline di awal agar tidak menempel di baris prompt */
     kprintf("\n");
 
@@ -197,8 +194,8 @@ static void cetak_banner_grup(selesai_t *grup, int n) {
     }
 
     kprintf("\n");
-    /* Pulihkan warna yang ada sebelum banner dicetak */
-    console_restore_color();
+    /* Selalu reset ke warna normal — tidak peduli kondisi sebelumnya */
+    console_setcolor(C_LGREY, C_BLACK);
 
     /* Daftarkan nomor pertama untuk di-ack otomatis setelah BANNER_DETIK */
     mutex_lock(&kunci_clear);

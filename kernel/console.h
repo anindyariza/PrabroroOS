@@ -13,8 +13,6 @@ void console_putc(char c);
 void console_puts(const char *s);
 void console_clear(void);
 void console_setcolor(uint8_t fg, uint8_t bg);
-void console_save_color(void);
-void console_restore_color(void);
 int  console_getc_nb(void);
 int  console_getc(void);
 void console_scroll(int delta);

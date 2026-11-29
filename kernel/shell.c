@@ -532,13 +532,22 @@ static void cmd_batch(int argc, char **argv, const char *raw) {
 
     /* --- Fase 1: kumpulkan semua input --- */
     for (;;) {
-        console_setcolor(C_LGREY, C_BLACK);   /* reset dulu sebelum prompt */
+        /* Cetak prompt dengan interupsi dimatikan agar thread tugas tidak
+           mengotori attr di antara setcolor dan kprintf */
+        uint32_t f = irq_save();
+        console_setcolor(C_LGREY, C_BLACK);
         console_setcolor(C_LCYAN, C_BLACK);
         kprintf("[%d]> ", no);
         console_setcolor(C_LGREY, C_BLACK);
+        irq_restore(f);
 
         int len = readline(baris, sizeof baris, 1);
-        console_setcolor(C_LGREY, C_BLACK);   /* reset setelah input juga */
+
+        /* Reset warna setelah readline — mungkin sudah dikotori banner */
+        f = irq_save();
+        console_setcolor(C_LGREY, C_BLACK);
+        irq_restore(f);
+
         if (len == 0 || strcmp(baris, "selesai") == 0) break;
 
         int ac = tokenize(baris, argv2, 16);
@@ -929,16 +938,9 @@ void shell_run(void) {
         taskq_check_clear();   /* hapus banner yang sudah 10 detik */
 
         int uid = auth_uid();
-        /* Reset warna dulu sebelum render prompt */
         console_setcolor(C_LGREY, C_BLACK);
         console_setcolor(uid == 0 ? C_LRED : C_LGREEN, C_BLACK);
         kprintf("%s@prabroro", auth_name(uid) ? auth_name(uid) : "?");
-        /* Badge notifikasi */
-        int npending = taskq_notif_pending();
-        if (npending > 0) {
-            console_setcolor(C_YELLOW, C_BLACK);
-            kprintf("[%d!]", npending);
-        }
         console_setcolor(C_LGREY, C_BLACK);
         kprintf(":%s ", uid == 0 ? "#" : "$");
         if (readline(line, LINE_MAX, 1) == 0) continue;
