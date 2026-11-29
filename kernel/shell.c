@@ -768,6 +768,49 @@ static void cmd_notif(int argc, char **argv, const char *raw) {
     need_args("notif [semua]  |  notif akui <no_tugas>|semua");
 }
 
+// accept task <no>  : akui satu notifikasi
+// accept all task   : akui semua notifikasi milik pengguna aktif
+static void cmd_accept(int argc, char **argv, const char *raw) {
+    (void)raw;
+    int uid = auth_uid();
+
+    // "accept all task"
+    if (argc >= 3 &&
+        strcmp(argv[1], "all")  == 0 &&
+        strcmp(argv[2], "task") == 0) {
+        int n = taskq_notif_ack(0, uid);
+        if (n == 0) {
+            kprintf("Tidak ada notifikasi baru untuk diterima.\n");
+        } else {
+            console_setcolor(C_LGREEN, C_BLACK);
+            kprintf("%d notifikasi diterima.\n", n);
+            console_setcolor(C_LGREY, C_BLACK);
+        }
+        return;
+    }
+
+    // "accept task <no>"
+    if (argc >= 3 && strcmp(argv[1], "task") == 0) {
+        uint32_t nomor;
+        if (!parse_angka(argv[2], &nomor) || nomor == 0) {
+            kprintf("accept task: nomor tugas harus berupa angka positif.\n");
+            return;
+        }
+        int r = taskq_notif_ack(nomor, uid);
+        if      (r == -1)  kprintf("accept task: notifikasi tugas %u tidak ada.\n", nomor);
+        else if (r == -2)  kprintf("accept task: izin ditolak. Hanya pemilik tugas atau root.\n");
+        else if (r ==  0)  kprintf("Notifikasi tugas %u sudah diterima sebelumnya.\n", nomor);
+        else {
+            console_setcolor(C_LGREEN, C_BLACK);
+            kprintf("Tugas %u diterima.\n", nomor);
+            console_setcolor(C_LGREY, C_BLACK);
+        }
+        return;
+    }
+
+    need_args("accept task <no_tugas>  |  accept all task");
+}
+
 
 
 
@@ -832,7 +875,8 @@ static const cmd_t cmds[] = {
     { "semua",    "tugas", "semua antrean: daftar tugas urut deadline terdekat", 0, cmd_semua },
     { "selesai",  "tugas", "selesai <nomor>: hentikan tugas (pemilik atau root)", 0, cmd_selesai },
     { "ubah",     "tugas", "ubah <nomor> <keterangan>: ubah keterangan (pemilik atau root)", 0, cmd_ubah },
-    { "notif",    "tugas", "notif [semua] | notif akui <no>|semua: lihat & akui notifikasi", 0, cmd_notif },
+    { "notif",    "tugas", "notif [semua]: lihat notifikasi tugas yang sudah jatuh tempo", 0, cmd_notif },
+    { "accept",   "tugas", "accept task <no> | accept all task: terima/hapus notifikasi", 0, cmd_accept },
     { "ps",       "tugas", "ps [all]: status thread tiap tugas", 0, cmd_ps },
 
     // ---- Berkas ----

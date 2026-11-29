@@ -181,6 +181,7 @@ static void cetak_banner_grup(selesai_t *grup, int n) {
         kprintf("  Matkul     : %s\n", grup[0].matkul);
         kprintf("  Keterangan : %s\n", grup[0].ket);
         kprintf("  Segera kumpulkan tugas ke dosen!\n");
+        kprintf("  Ketik: accept task %u\n", grup[0].nomor);
     } else {
         kprintf("  WAKTU HABIS (%d tugas)\n", n);
         kprintf("  Matkul     : ");
@@ -192,6 +193,7 @@ static void cetak_banner_grup(selesai_t *grup, int n) {
         for (int i = 0; i < n; i++)
             kprintf("  %-10s : %s\n", grup[i].matkul, grup[i].ket);
         kprintf("  Segera kumpulkan tugas ke dosen!\n");
+        kprintf("  Ketik: accept all task\n");
     }
 
     kprintf("\n");
@@ -559,7 +561,7 @@ void taskq_notif_list(int uid) {
         kprintf("%d notifikasi", tampil);
         if (baru) kprintf(", %d belum diakui", baru);
         kprintf(".\n");
-        if (baru) kprintf("Gunakan: notif akui <no>  atau  notif akui semua\n");
+        if (baru) kprintf("Gunakan: accept task <no>  atau  accept all task\n");
     }
     mutex_unlock(&kunci_notif);
 }
