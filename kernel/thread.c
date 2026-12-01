@@ -75,9 +75,28 @@ static void set_state(thread_t *t, tstate_t s) {
        tidak pernah melihat status lama setelah transisi dinyatakan terjadi. */
     t->state = s;
     if (trace) {
-        trace_events++;
-        kprintf("  [trace #%u tick=%u] T%d %-10s: %-10s -> %s\n",
-                trace_events, g_ticks, t->tid, t->name, snames[old], snames[s]);
+        /* Hanya tampilkan transisi yang bermakna — skip noise scheduler rutin:
+           - Thread idle (tid 0): terlalu sering READY<->RUNNING setiap tick
+           - tgs* dan notif_clr: tidur/bangun setiap 100ms, membanjiri layar
+           - RUNNING->READY (preempt biasa): terjadi setiap 5ms per thread
+           - READY->RUNNING (dispatch biasa): terjadi setiap 5ms per thread
+           Yang ditampilkan: WAITING (blokir mutex/join), TERMINATED, NEW */
+        int skip = 0;
+
+        /* Skip thread internal yang sangat sering */
+        if (t->tid == 0) skip = 1;
+        if (!skip && (strncmp(t->name, "tgs", 3) == 0 ||
+                      strncmp(t->name, "notif_clr", 9) == 0)) skip = 1;
+
+        /* Skip transisi scheduler rutin */
+        if (!skip && old == TS_RUNNING && s == TS_READY)       skip = 1;
+        if (!skip && old == TS_READY   && s == TS_RUNNING)     skip = 1;
+
+        if (!skip) {
+            trace_events++;
+            kprintf("  [trace #%u tick=%u] T%d %-10s: %-10s -> %s\n",
+                    trace_events, g_ticks, t->tid, t->name, snames[old], snames[s]);
+        }
     }
 }
 
