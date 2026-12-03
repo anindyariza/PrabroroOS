@@ -16,7 +16,7 @@ void sched_set_quantum(int ticks);
 // Lima status thread
 typedef enum { TS_UNUSED = 0, TS_NEW, TS_READY, TS_RUNNING, TS_WAITING, TS_TERMINATED } tstate_t;
 // Alasan thread menunggu
-typedef enum { WAIT_NONE = 0, WAIT_SLEEP, WAIT_JOIN, WAIT_MUTEX, WAIT_SEM } wait_t;
+typedef enum { WAIT_NONE = 0, WAIT_SLEEP, WAIT_JOIN, WAIT_MUTEX } wait_t;
 
 // Catatan satu thread
 typedef struct thread {
@@ -34,7 +34,8 @@ typedef struct thread {
     void     *wait_obj;
     uint32_t  wake_tick;
     struct thread *qnext;       // tautan khusus antrean READY scheduler
-    struct thread *wqnext;      // tautan khusus antrean tunggu mutex/semaphore
+    struct thread *wqnext;      // tautan khusus antrean tunggu mutex
+    int    traced_birth;        // 1 = transisi NEW->READY->RUNNING sudah pernah dicetak
 } thread_t;
 
 // Fungsi thread dan penjadwal
@@ -50,7 +51,7 @@ thread_t  *thread_self(void);
 thread_t  *thread_by_tid(int tid);
 thread_t  *thread_at(int index);
 
-// Dipakai mutex dan semaphore (interupsi harus mati)
+// Dipakai mutex (interupsi harus mati)
 void       thread_block_current(wait_t kind, void *obj);
 void       thread_wake(thread_t *t);
 

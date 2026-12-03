@@ -148,7 +148,7 @@ static void cmd_about(int argc, char **argv, const char *raw) {
     (void)argc; (void)argv; (void)raw;
     kprintf("PrabroroOS v1.0 - Mini OS x86 32-bit (ditulis dengan C + GNU Assembly)\n");
     kprintf("Fitur : bootloader sendiri, CLI, kernel thread, scheduler Round Robin\n");
-    kprintf("        preemptive, mutex/semaphore, deteksi deadlock, heap allocator,\n");
+    kprintf("        preemptive, mutex, deteksi deadlock, heap allocator,\n");
     kprintf("        VFS+RAMFS, hak akses user.\n");
 }
 

@@ -45,12 +45,6 @@ void ps_print(int include_unused) {
                 else kprintf("mutex (objek tidak valid)");
                 break;
             }
-            case WAIT_SEM: {
-                semaphore_t *sem = (semaphore_t *)t->wait_obj;
-                if (sem) kprintf("semaphore '%s' (count=%d)", sem->name, sem->count);
-                else kprintf("semaphore (objek tidak valid)");
-                break;
-            }
             default:
                 kprintf("menunggu (alasan tidak diketahui)");
                 break;

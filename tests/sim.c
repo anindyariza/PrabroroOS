@@ -65,7 +65,6 @@ void sim_main(void) {
     kprintf("##### SIM 1: thread + status (trace)\n");  demo_threads();
     kprintf("##### SIM 2: race tanpa sinkronisasi\n");  demo_race(0, 3000000);
     kprintf("##### SIM 3: race dengan mutex\n");        demo_race(1, 100000);
-    kprintf("##### SIM 4: race dengan semaphore\n");    demo_race(2, 100000);
     kprintf("##### SIM 5: deadlock + recovery\n");      demo_deadlock(0);
     kprintf("##### SIM 6: lock ordering\n");            demo_deadlock(1);
     kprintf("##### SIM 7: memtest\n");                  demo_memtest();

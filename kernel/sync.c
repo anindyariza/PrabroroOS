@@ -1,4 +1,4 @@
-// sync.c - mutex, semaphore, dan deteksi deadlock
+// sync.c - mutex dan deteksi deadlock
 #include "sync.h"
 #include "arch.h"
 #include "lib.h"
@@ -150,31 +150,3 @@ void mutex_release_all(thread_t *t) {
         }
     }
 }
-
-// Semaphore: sem_wait mengurangi hitungan, sem_post menambah
-void sem_init(semaphore_t *s, const char *name, int count) {
-    s->name = name; s->count = count; s->wq_head = s->wq_tail = NULL;
-}
-
-// Minta izin: jika hitungan 0, tunggu (WAITING) sampai ada sem_post
-void sem_wait(semaphore_t *s) {
-    uint32_t f = irq_save();
-    while (s->count <= 0) {
-        wq_push(&s->wq_head, &s->wq_tail, thread_self());
-        thread_block_current(WAIT_SEM, s);
-    }
-    s->count--;
-    irq_restore(f);
-}
-
-// Beri izin: tambah hitungan dan bangunkan satu thread yang menunggu
-void sem_post(semaphore_t *s) {
-    uint32_t f = irq_save();
-    s->count++;
-    thread_t *w = wq_pop(&s->wq_head, &s->wq_tail);
-    if (w) thread_wake(w);
-    irq_restore(f);
-}
-
-// Keluarkan thread dari antrian semaphore
-void sem_remove_waiter(semaphore_t *s, thread_t *t) { wq_remove(&s->wq_head, &s->wq_tail, t); }

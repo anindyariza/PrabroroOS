@@ -44,12 +44,6 @@ void ps_print(int include_unused) {
                 else kprintf("mutex (objek tidak valid)");
                 break;
             }
-            case WAIT_SEM: {
-                semaphore_t *sem = (semaphore_t *)t->wait_obj;
-                if (sem) kprintf("semaphore '%s' (count=%d)", sem->name, sem->count);
-                else kprintf("semaphore (objek tidak valid)");
-                break;
-            }
             default:
                 kprintf("menunggu (alasan tidak diketahui)");
                 break;
@@ -138,14 +132,12 @@ int demo_threads(void) {
 // di memori bersama, bukan hanya variabel global atau pesan demo.
 static volatile int *shared_counter;
 static mutex_t race_mutex;
-static semaphore_t race_sem;
 static int race_mode, race_iters;
 
 static void race_worker(void *arg) {
     (void)arg;
     for (int i = 0; i < race_iters; i++) {
         if (race_mode == 1) mutex_lock(&race_mutex);
-        else if (race_mode == 2) sem_wait(&race_sem);
 
         int tmp = *shared_counter;
         /* Yield di tengah read-modify-write membuat race tanpa lock dapat
@@ -155,16 +147,15 @@ static void race_worker(void *arg) {
         *shared_counter = tmp + 1;
 
         if (race_mode == 1) mutex_unlock(&race_mutex);
-        else if (race_mode == 2) sem_post(&race_sem);
         if (race_mode != 0) thread_yield();
     }
 }
 
 // Jalankan dua thread pada satu integer shared-memory yang berasal dari heap.
-// mode 0 harus menunjukkan lost update; mode 1/2 harus menghasilkan nilai tepat.
+// mode 0 harus menunjukkan lost update; mode 1 (mutex) harus menghasilkan nilai tepat.
 int demo_race(int mode, int iters) {
-    static const char *mname[] = { "TANPA sinkronisasi", "DENGAN mutex", "DENGAN semaphore (biner)" };
-    if (mode < 0 || mode > 2) return 0;
+    static const char *mname[] = { "TANPA sinkronisasi", "DENGAN mutex" };
+    if (mode < 0 || mode > 1) return 0;
     if (iters < 1) iters = 1;
     if (iters > 50000) iters = 50000;
 
@@ -179,7 +170,6 @@ int demo_race(int mode, int iters) {
     race_mode = mode;
     race_iters = iters;
     mutex_init(&race_mutex, "counter_lock");
-    sem_init(&race_sem, "counter_sem", 1);
 
     kprintf("== Race test: %s ==\n", mname[mode]);
     kprintf("Shared memory: %p (%u byte dari heap), 2 thread x %d kenaikan\n",
@@ -257,12 +247,11 @@ static int demo_exit_mutex_test(void) {
 }
 
 int demo_sync_test(void) {
-    kprintf("== Uji sinkronisasi otomatis: race, mutex, semaphore, cleanup exit ==\n");
+    kprintf("== Uji sinkronisasi otomatis: race, mutex, cleanup exit ==\n");
     int no_lock = demo_race(0, 1000);
     int mutex_ok = demo_race(1, 5000);
-    int sem_ok = demo_race(2, 5000);
     int exit_ok = demo_exit_mutex_test();
-    int ok = no_lock && mutex_ok && sem_ok && exit_ok;
+    int ok = no_lock && mutex_ok && exit_ok;
     kprintf("HASIL SYNCTEST: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }

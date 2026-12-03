@@ -10,19 +10,19 @@
 
 2. **Antrean thread dan sinkronisasi**
    - `qnext` khusus untuk antrean READY scheduler.
-   - `wqnext` khusus untuk antrean tunggu mutex/semaphore.
+   - `wqnext` khusus untuk antrean tunggu mutex.
    - Thread yang selesai normal maupun dihentikan paksa melepaskan mutex miliknya dan membangunkan waiter.
 
 3. **Sinkronisasi memori dan deadlock**
    - Race test menggunakan counter di shared memory yang dialokasikan dari heap.
    - Mode tanpa lock memaksa interleaving pada operasi read-modify-write agar lost update dapat direproduksi.
-   - Mutex/semaphore harus menghasilkan counter tepat.
+   - Mutex harus menghasilkan counter tepat.
    - Demo deadlock mengalokasikan dua objek heap; M1 dan M2 masing-masing melindungi satu objek. Worker menulis objek tersebut saat memegang mutex.
    - Saat deadlock, perintah menampilkan status WAITING, isi kedua objek, dan statistik heap. Recovery dengan `thread_kill` melepas mutex korban agar worker lain dapat melanjutkan. Objek heap kemudian dibebaskan.
    - Metadata allocator dilindungi critical section `irq_save`/`irq_restore`; `heap_check` juga memeriksa rantai blok di dalam critical section.
 
 4. **Pengujian langsung dari shell**
-   - `synctest`: race tanpa lock, mutex, semaphore, dan pembersihan mutex saat thread exit.
+   - `synctest`: race tanpa lock, mutex, dan pembersihan mutex saat thread exit.
    - `selftest`: uji thread/scheduler, sinkronisasi, deadlock/recovery, lock ordering, dan heap.
    - `threads`, `memtest`, `fstest`, dan `acltest` tetap tersedia sebagai uji per subsistem.
 

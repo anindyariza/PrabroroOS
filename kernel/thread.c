@@ -75,22 +75,36 @@ static void set_state(thread_t *t, tstate_t s) {
        tidak pernah melihat status lama setelah transisi dinyatakan terjadi. */
     t->state = s;
     if (trace) {
-        /* Hanya tampilkan transisi yang bermakna — skip noise scheduler rutin:
-           - Thread idle (tid 0): terlalu sering READY<->RUNNING setiap tick
-           - tgs* dan notif_clr: tidur/bangun setiap 100ms, membanjiri layar
-           - RUNNING->READY (preempt biasa): terjadi setiap 5ms per thread
-           - READY->RUNNING (dispatch biasa): terjadi setiap 5ms per thread
-           Yang ditampilkan: WAITING (blokir mutex/join), TERMINATED, NEW */
         int skip = 0;
 
-        /* Skip thread internal yang sangat sering */
+        /* 1. Selalu skip thread idle (tid 0) — berpindah READY<->RUNNING
+              setiap tick (1000x/detik), tidak informatif */
         if (t->tid == 0) skip = 1;
+
+        /* 2. Selalu skip thread internal antrean tugas dan notif_clr —
+              tidur/bangun setiap 100ms sehingga membanjiri layar */
         if (!skip && (strncmp(t->name, "tgs", 3) == 0 ||
                       strncmp(t->name, "notif_clr", 9) == 0)) skip = 1;
 
-        /* Skip transisi scheduler rutin */
-        if (!skip && old == TS_RUNNING && s == TS_READY)       skip = 1;
-        if (!skip && old == TS_READY   && s == TS_RUNNING)     skip = 1;
+        if (!skip) {
+            /* 3. Transisi kelahiran (NEW->READY dan READY->RUNNING pertama):
+                  tampilkan SEKALI saja per thread agar siklus hidup terlihat
+                  lengkap di laporan (NEW, READY, RUNNING, WAITING, TERMINATED) */
+            if (old == TS_NEW && s == TS_READY) {
+                /* selalu tampilkan — thread baru lahir */
+            } else if (old == TS_READY && s == TS_RUNNING && !t->traced_birth) {
+                /* READY->RUNNING pertama kali: tandai sudah lahir */
+                t->traced_birth = 1;
+            } else if (old == TS_RUNNING && s == TS_READY) {
+                /* preempt rutin setiap 5ms — skip */
+                skip = 1;
+            } else if (old == TS_READY && s == TS_RUNNING) {
+                /* dispatch rutin (setelah preempt) — skip */
+                skip = 1;
+            }
+            /* Selain itu (RUNNING->WAITING, WAITING->READY, TERMINATED, dll)
+               selalu tampilkan — ini event bermakna */
+        }
 
         if (!skip) {
             trace_events++;
@@ -312,7 +326,6 @@ int thread_kill(int tid) {
     if (t->state == TS_READY) rq_remove(t);
     else if (t->state == TS_WAITING) {
         if (t->wait_kind == WAIT_MUTEX) mutex_remove_waiter((mutex_t *)t->wait_obj, t);
-        else if (t->wait_kind == WAIT_SEM) sem_remove_waiter((semaphore_t *)t->wait_obj, t);
     }
     t->wait_kind = WAIT_NONE;
     t->wait_obj = NULL;
